@@ -3,7 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { prisma } from '@wa/db';
 import { requireCompany } from '@/lib/session';
-import { createTemplate, deleteTemplate, syncTemplates, TemplateError, SHOP_STATUSES } from '@wa/core';
+import { createTemplate, deleteTemplate, syncTemplates, TemplateError, SHOP_STATUSES, normalizeOrderNotify, NOTIFY_STATUSES, NOTIFY_STATUS_LABEL } from '@wa/core';
 
 export async function saveCompany(formData: FormData) {
   const { company, db } = await requireCompany('settings:manage');
@@ -129,4 +129,21 @@ export async function saveOrderStageMapAction(formData: FormData) {
   await prisma.company.update({ where: { id: company.id }, data: { orderStageMap: map } });
   await db.auditLog.create({ data: { action: 'sklad.stages.updated', entityType: 'Company', entityId: company.id } as never });
   revalidatePath('/settings');
+}
+
+/** Сообщения клиенту при смене статуса заказа: вкл/выкл, тексты, шаблон на случай закрытого окна. */
+export async function saveOrderNotifyAction(raw: unknown): Promise<{ ok: true } | { ok: false; error: string }> {
+  const { company, db } = await requireCompany('settings:manage');
+  const settings = normalizeOrderNotify(raw);
+  const ids = new Set((await db.messageTemplate.findMany({ select: { id: true } })).map((t) => t.id));
+  for (const st of NOTIFY_STATUSES) {
+    if (settings[st].templateId && !ids.has(settings[st].templateId!)) settings[st].templateId = null;
+    if (settings[st].enabled && !settings[st].ru.trim() && !settings[st].kk.trim()) {
+      return { ok: false, error: `Текст для статуса «${NOTIFY_STATUS_LABEL[st]}» пустой` };
+    }
+  }
+  await prisma.company.update({ where: { id: company.id }, data: { orderNotify: settings } });
+  await db.auditLog.create({ data: { action: 'sklad.notify.updated', entityType: 'Company', entityId: company.id } as never });
+  revalidatePath('/settings');
+  return { ok: true };
 }

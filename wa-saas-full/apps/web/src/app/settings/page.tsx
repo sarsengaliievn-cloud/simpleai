@@ -4,9 +4,10 @@ import { Sidebar } from '@/components/Sidebar';
 import { isSuperAdmin } from '@/lib/admin';
 import { saveCompany, addQuickReply, deleteQuickReply } from './actions';
 import { timeAgo, agoText } from '@/lib/format';
-import { syncTemplates, ensureStages, resolveStageMap } from '@wa/core';
+import { syncTemplates, ensureStages, resolveStageMap, normalizeOrderNotify } from '@wa/core';
 import { TemplatesManager } from '@/components/TemplatesManager';
 import { SkladOrdersSettings } from '@/components/SkladOrdersSettings';
+import { OrderNotifySettings } from '@/components/OrderNotifySettings';
 
 export const dynamic = 'force-dynamic';
 
@@ -93,6 +94,13 @@ export default async function SettingsPage() {
             stages={stages.map((st) => ({ id: st.id, name: st.name }))}
             stageMap={stageMap}
           />
+
+          {company.orderHookHash && (
+            <OrderNotifySettings
+              initial={normalizeOrderNotify(company.orderNotify)}
+              templates={templates.filter((t) => t.status === 'APPROVED').map((t) => ({ id: t.id, title: t.title, variables: t.variables }))}
+            />
+          )}
 
           <section className="card card-p" style={{ marginBottom: 16 }} id="quick">
             <div style={{ fontWeight: 700, marginBottom: 4 }}>Быстрые ответы</div>

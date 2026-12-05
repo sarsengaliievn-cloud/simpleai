@@ -115,6 +115,8 @@ model Company {
   orderHookAt   DateTime?
   /// Статус заказа склада → id этапа воронки ('none' — не менять).
   orderStageMap Json?
+  /// Сообщения клиенту при смене статуса заказа: { paid|assembled|shipped: { enabled, ru, kk, templateId } }.
+  orderNotify   Json?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
@@ -817,6 +819,8 @@ model ShopOrder {
   trackUrl    String?
   orderedAt   DateTime
   shippedAt   DateTime?
+  /// О каких статусах клиенту уже написали (или решили не писать) — второй раз не пишем.
+  notified    String[]  @default([])
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 

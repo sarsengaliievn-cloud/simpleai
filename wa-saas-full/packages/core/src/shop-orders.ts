@@ -1,5 +1,7 @@
 import type { TenantClient } from '@wa/db';
 import { CLOSED_KINDS, CrmError, ensureStages, formatMoney, moveDeal, type StageKind } from './crm.js';
+import { normalizeOrderNotify, statusToNotify, sendOrderStatus, type NotifyOutcome } from './order-notify.js';
+import { sendErrorText } from './whatsapp-send.js';
 
 /**
  * Интернет-заказы из склада SHOQAI.
@@ -161,14 +163,20 @@ export function resolveStageMap(stages: StageLite[], saved?: unknown): Record<Sh
   })) as Record<ShopStatus, string | null>;
 }
 
-export type ApplyResult = { id: string; linked: boolean; customerId?: string; dealId?: string; stage?: string; note?: string };
+export type ApplyResult = { id: string; linked: boolean; customerId?: string; dealId?: string; stage?: string; note?: string; notified?: NotifyOutcome };
 
 /**
  * Сохранить заказ и двинуть сделку клиента на этап, выбранный для его
  * статуса (stageMap из настроек компании). Повторная отправка того же
  * заказа историю не засоряет — склад может слать сколько угодно.
  */
-export async function applyShopOrder(db: TenantClient, input: ShopOrderInput, stageMap?: unknown): Promise<ApplyResult> {
+export async function applyShopOrder(
+  db: TenantClient,
+  input: ShopOrderInput,
+  stageMap?: unknown,
+  /** Настройки сообщений клиенту о статусе (Company.orderNotify); undefined — не писать. */
+  orderNotify?: unknown,
+): Promise<ApplyResult> {
   const key = phoneKey(input.phone);
   const existing = await db.shopOrder.findFirst({ where: { externalId: input.id } });
   // Клиент WhatsApp с тем же номером; если таких несколько — кто писал последним.
@@ -197,6 +205,29 @@ export async function applyShopOrder(db: TenantClient, input: ShopOrderInput, st
     await db.customer.updateMany({ where: { id: customer.id }, data: { name: input.clientName } });
   }
 
+  // Клиенту — «оплату получили», «собран», «отправлен, трек такой-то».
+  // Статус сначала занимаем в notified: склад может прислать тот же заказ
+  // дважды подряд, а написать клиенту нужно один раз.
+  let notice: NotifyOutcome | undefined;
+  if (orderNotify !== undefined) {
+    const settings = normalizeOrderNotify(orderNotify);
+    const st = statusToNotify(existing ? { status: existing.status, notified: existing.notified ?? [] } : null, input, settings);
+    if (st) {
+      const { count } = await db.shopOrder.updateMany({
+        where: { id: orderId, NOT: { notified: { has: st } } },
+        data: { notified: { push: st } },
+      });
+      if (count === 1) {
+        try {
+          notice = await sendOrderStatus(db, { order: input, status: st, customerId: customer.id, settings });
+        } catch (e) {
+          console.error('[sklad] сообщение о статусе не ушло:', input.id, (e as Error).message);
+          notice = { status: st, sent: false, reason: sendErrorText(e) };
+        }
+      }
+    }
+  }
+
   // Повтор без изменений этап всё равно сверяет: так «Отправить за 30 дней»
   // догоняет сделки, которые раньше не сдвинулись. В историю — только новое.
   const statusChanged = !existing || existing.status !== input.status || existing.total !== input.total;
@@ -219,7 +250,7 @@ export async function applyShopOrder(db: TenantClient, input: ShopOrderInput, st
   if (!deal) {
     // Отменённый заказ без сделки — заводить отказ не из чего.
     if (!stage || target === 'LOST') {
-      return { id: input.id, linked: true, customerId: customer.id, note: stage ? 'отменён до сделки' : 'этап для статуса не выбран' };
+      return { id: input.id, linked: true, customerId: customer.id, note: stage ? 'отменён до сделки' : 'этап для статуса не выбран', notified: notice };
     }
     const conv = await db.conversation.findFirst({ where: { customerId: customer.id }, orderBy: { lastMessageAt: 'desc' }, select: { id: true } });
     const first = stages.find((s) => s.kind === 'NEW') ?? stages[0]!;
@@ -229,7 +260,7 @@ export async function applyShopOrder(db: TenantClient, input: ShopOrderInput, st
     await db.dealEvent.create({ data: { dealId: created.id, type: 'created', text: `Заказ ${orderLabel(input)} оформлен в складе` } as never });
     deal = await db.deal.findFirst({ where: { id: created.id }, include: { stage: true } });
   }
-  if (!deal) return { id: input.id, linked: true, customerId: customer.id };
+  if (!deal) return { id: input.id, linked: true, customerId: customer.id, notified: notice };
   if (existing?.dealId !== deal.id) await db.shopOrder.updateMany({ where: { id: orderId }, data: { dealId: deal.id } });
 
   const current = deal.stage;
@@ -265,12 +296,13 @@ export async function applyShopOrder(db: TenantClient, input: ShopOrderInput, st
         dealId: deal.id, type: 'note',
         text: `Склад: заказ ${label} — ${SHOP_STATUS_NAME[input.status]}, ${formatMoney(input.total)}` +
           (input.track ? `, трек ${input.track}` : '') + (input.sellerName ? ` (${input.sellerName})` : '') +
-          (note ? `. Этап не сменился: ${note}` : ''),
+          (note ? `. Этап не сменился: ${note}` : '') +
+          (notice ? (notice.sent ? '. Клиенту написали об этом в WhatsApp' : `. Клиенту не написали: ${notice.reason}`) : ''),
         data: { shopOrder: input.id, status: input.status },
       } as never,
     });
   }
-  return { id: input.id, linked: true, customerId: customer.id, dealId: deal.id, stage: skip ? deal.stage.name : stage?.name };
+  return { id: input.id, linked: true, customerId: customer.id, dealId: deal.id, stage: skip ? deal.stage.name : stage?.name, notified: notice };
 }
 
 type OrderForAi = { number: string | null; externalId: string; status: string; items: unknown; total: number;
