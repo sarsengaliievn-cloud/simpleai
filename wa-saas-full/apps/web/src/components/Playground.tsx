@@ -20,6 +20,8 @@ type Turn = {
   stock?: string;
   /** Передал бы менеджеру заказ с этой сводкой. */
   order?: string;
+  /** Что бот уже знает для заявки после этого ответа. */
+  lead?: string;
   photos?: Array<{ url: string; caption: string }>;
 };
 
@@ -29,6 +31,8 @@ export function Playground({ tone, threshold, documents }: { tone: string; thres
   const [turns, setTurns] = useState<Turn[]>([]);
   const [text, setText] = useState('');
   const [loading, setLoading] = useState(false);
+  // Заявка, как в сделке: бот помнит, что клиент уже сказал.
+  const [lead, setLead] = useState<unknown>(null);
 
   const send = async () => {
     const question = text.trim();
@@ -45,9 +49,10 @@ export function Playground({ tone, threshold, documents }: { tone: string; thres
       const res = await fetch('/api/ask', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ question, history }),
+        body: JSON.stringify({ question, history, lead }),
       });
       const json = await res.json().catch(() => ({}));
+      if (res.ok && json.lead) setLead(json.lead);
 
       setTurns((prev) => [
         ...prev,
@@ -71,6 +76,7 @@ export function Playground({ tone, threshold, documents }: { tone: string; thres
                 : undefined,
               order: json.order ? (json.understanding?.intent === 'partner' ? `→ ${json.order.summary}` : `🛒 Передал бы менеджеру:\n${json.order.summary}`) : undefined,
               photos: Array.isArray(json.photos) ? json.photos : undefined,
+              lead: Array.isArray(json.leadLines) && json.leadLines.length ? `Заявка: ${json.leadLines.join(' · ')}` : undefined,
             }
           : { role: 'assistant', content: (json.error ?? `Ошибка ${res.status}`) + (json.detail ? `\n\nПодробно: ${json.detail}` : ''), service: true },
       ]);
@@ -97,7 +103,7 @@ export function Playground({ tone, threshold, documents }: { tone: string; thres
             в базе знаний дырка: её видно здесь, а не в переписке с покупателем.
           </p>
         </div>
-        <button className="btn btn-ghost btn-sm" style={{ marginTop: 14, width: '100%' }} onClick={() => setTurns([])}>
+        <button className="btn btn-ghost btn-sm" style={{ marginTop: 14, width: '100%' }} onClick={() => { setTurns([]); setLead(null); }}>
           Очистить диалог
         </button>
       </div>
@@ -124,6 +130,7 @@ export function Playground({ tone, threshold, documents }: { tone: string; thres
                 </div>
               ))}
               {t.order && <div className="msg msg-out" style={{ background: 'var(--amber-soft)', color: 'var(--ink)', whiteSpace: 'pre-line' }}>{t.order}</div>}
+              {t.lead && <div className="tiny muted" style={{ alignSelf: 'flex-end', marginTop: -5, textAlign: 'right', maxWidth: '80%' }}>{t.lead}</div>}
               {t.role === 'assistant' && (t.understood || t.stock) && (
                 <div className="tiny muted" style={{ alignSelf: 'flex-end', marginTop: -5, textAlign: 'right', maxWidth: '80%' }}>
                   {[t.understood, t.stock].filter(Boolean).join(' · ')}

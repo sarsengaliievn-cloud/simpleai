@@ -1,5 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 const calls: any[] = [];
+// База знаний пустая — тест про склад и адреса, без Postgres.
+vi.mock('@wa/db', () => ({ searchChunks: async () => [], searchChunksByWords: async () => [] }));
 vi.mock('./ai/factory.js', () => ({
   resolveAI: () => ({ provider: 'x', model: 'm' }), billingProvider: () => 'x',
   getAIFor: () => ({

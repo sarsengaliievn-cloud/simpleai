@@ -737,3 +737,21 @@ video.msg-media{max-height:360px}
 .deal-dates.on .input{border-color:var(--pine)}
 .deal-period-note{align-self:center}
 @media (max-width:520px){.deal-dates{flex:1 1 100%;min-width:0}.deal-filters .deal-dates .input{flex:1 1 0;min-width:0;max-width:none}.deal-dates .btn{flex:none}}
+
+/* ===== Уведомления ===== */
+.notify-btn{display:flex;align-items:center;gap:9px;width:calc(100% - 20px);margin:0 10px 8px;padding:8px 10px;border:0;border-radius:var(--r-sm);background:none;color:var(--ink-2);font:inherit;font-size:13.5px;font-weight:500;cursor:pointer;text-align:left}
+.notify-btn:hover{background:var(--surface-2);color:var(--ink)}
+.notify-btn .notify-state{margin-left:auto}
+.notify-btn.off{color:var(--muted)}
+.notify-modal{width:min(460px,100%);max-height:calc(100dvh - 32px);overflow-y:auto}
+.notify-set{border:0;margin:0;padding:0;min-width:0}
+.notify-modal .hint{display:block}
+.notify-set:disabled{opacity:.5}
+.notify-vol{width:100%;accent-color:var(--pine)}
+.notify-toasts{position:fixed;right:16px;bottom:16px;z-index:120;display:grid;gap:8px;width:min(340px,calc(100vw - 32px))}
+.notify-toast{display:grid;gap:2px;text-align:left;padding:11px 14px;background:var(--surface);border:1px solid var(--line-2);border-left:4px solid var(--pine);border-radius:var(--r);box-shadow:var(--sh-lg);font:inherit;color:var(--ink);cursor:pointer;animation:notify-in .18s ease-out}
+.notify-toast.handoff{border-left-color:var(--amber,#B54708)}
+.notify-toast b{font-size:13.5px}
+.notify-toast span{font-size:13px;color:var(--ink-2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.notify-toast:hover{border-color:var(--pine)}
+@keyframes notify-in{from{transform:translateY(8px);opacity:0}}

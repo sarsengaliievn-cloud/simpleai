@@ -153,6 +153,8 @@ model Membership {
   lastSeenAt     DateTime?
   /// Когда последний раз получил клиента автоматически — для очереди.
   lastAssignedAt DateTime?
+  /// Уведомления о новых сообщениях: вкл/выкл, звук, громкость, на рабочем столе, о чём.
+  notifyPrefs    Json?
   createdAt DateTime @default(now())
 
   user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -334,6 +336,8 @@ model Message {
 
   @@unique([companyId, providerMessageId])
   @@index([companyId, conversationId, createdAt])
+  /// Уведомления: «что нового с такого-то времени» по всей компании.
+  @@index([companyId, createdAt])
   @@map("messages")
 }
 

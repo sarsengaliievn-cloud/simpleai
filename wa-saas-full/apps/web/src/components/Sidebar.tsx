@@ -7,6 +7,7 @@ import { logout } from '@/app/login/actions';
 import { Icon, type IconName } from './Icon';
 import { tiyn } from '@/lib/format';
 import { ShiftToggle } from './ShiftToggle';
+import { Notifier } from './Notifier';
 
 type Role = 'OWNER' | 'ADMIN' | 'MANAGER' | 'OPERATOR' | 'ANALYST';
 
@@ -73,6 +74,8 @@ export function Sidebar({
 }) {
   const path = usePathname();
   const [open, setOpen] = useState(false);
+  const [notifyOpen, setNotifyOpen] = useState(false);
+  const [notify, setNotify] = useState({ off: false, label: '' });
   const showBalance = balance && ADMINS.includes(role);
   const empty = showBalance && !balance.exempt && balance.tiyn <= 0;
   const low = showBalance && !balance.exempt && !empty && balance.lastTopup > 0 && balance.tiyn < balance.lastTopup * 0.1;
@@ -86,6 +89,8 @@ export function Sidebar({
         <Icon name="menu" />
       </button>
       {open && <div className="scrim" onClick={() => setOpen(false)} />}
+      {/* Вне меню: на телефоне меню сдвинуто transform, и fixed-окна уехали бы вместе с ним. */}
+      <Notifier open={notifyOpen} onClose={() => setNotifyOpen(false)} onStatus={setNotify} />
 
       <aside className={`side ${open ? 'open' : ''}`}>
         <div className="side-top">
@@ -152,6 +157,13 @@ export function Sidebar({
         )}
 
         {shift && <ShiftToggle onShift={shift.onShift} startedAt={shift.startedAt} />}
+
+        <button type="button" className={`notify-btn ${notify.off ? 'off' : ''}`} title="Уведомления о новых сообщениях"
+                onClick={() => { setOpen(false); setNotifyOpen(true); }}>
+          <span aria-hidden>{notify.off ? '🔕' : '🔔'}</span>
+          <span>Уведомления</span>
+          <span className="tiny muted notify-state">{notify.label}</span>
+        </button>
 
         <div className="side-user">
           <div style={{ minWidth: 0 }}>

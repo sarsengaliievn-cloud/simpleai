@@ -2,10 +2,10 @@ import { describe, it, expect } from 'vitest';
 import { emptyLead, mergeLead, toLead, leadMissing, leadNote, leadLines, leadFromUnderstanding, leadStarted } from './lead.js';
 
 describe('заявка', () => {
-  it('спрашиваем по порядку: имя → что хочет → размер → город → получение → оплата', () => {
-    expect(leadMissing(emptyLead())).toEqual(['name', 'want', 'size', 'city', 'delivery', 'payment']);
-    const l = mergeLead(emptyLead(), { name: 'Айгерім', want: 'етік, ұзын қонышты' });
-    expect(leadMissing(l)).toEqual(['size', 'city', 'delivery', 'payment']);
+  it('спрашиваем по порядку: что ищет → размер → город → имя → получение → оплата', () => {
+    expect(leadMissing(emptyLead())).toEqual(['want', 'size', 'city', 'name', 'delivery', 'payment']);
+    const l = mergeLead(emptyLead(), { want: 'етік, ұзын қонышты', size: '38' });
+    expect(leadMissing(l)).toEqual(['city', 'name', 'delivery', 'payment']);
   });
   it('адрес нужен после выбора доставки; для самовывоза — какой магазин', () => {
     const d = mergeLead(emptyLead(), { name: 'А', want: 'ботинки', size: '38', city: 'Астана', delivery: 'курьер' });
@@ -24,7 +24,7 @@ describe('заявка', () => {
     const l = mergeLead(emptyLead(), { want: 'етік' });
     const note = leadNote(l);
     expect(note).toMatch(/Уже известно — не переспрашивай: Что хочет: етік/);
-    expect(note).toMatch(/спроси.*: имя и размер\./);
+    expect(note).toMatch(/спроси.*: размер и город\./);
     expect(note).toMatch(/без предложения брони/);
   });
   it('из разбора сообщения: размер числом, модель из вида и сезона', () => {

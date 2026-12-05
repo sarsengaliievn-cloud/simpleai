@@ -1,5 +1,6 @@
-import { searchChunks, type SearchHit } from '@wa/db';
-import { toLead, mergeLead, leadFromUnderstanding, leadMissing, leadStarted, leadNote, leadLines, type Lead, type LeadField } from '../lead.js';
+import { searchChunks, searchChunksByWords, type SearchHit } from '@wa/db';
+import { contentWords, blendScore, stem } from './lexical.js';
+import { toLead, mergeLead, leadFromUnderstanding, leadMissing, leadStarted, leadNote, leadLines, addQuestion, type Lead, type LeadField } from '../lead.js';
 import { getAIFor, resolveAI, type AIChoice } from './factory.js';
 import { estimateTokens } from './chunk.js';
 import { buildSystemPrompt, type AIConfigLike } from './prompt.js';
@@ -36,6 +37,8 @@ export type AnswerResult = {
   managerOnly?: boolean;
   /** Заявка на покупку после этого сообщения (с тем, что клиент сказал раньше) — сохранить в сделку. */
   lead?: Lead;
+  /** Клиент сам просит менеджера или звонок. */
+  humanRequest?: boolean;
 };
 
 export type OrderField = LeadField;
@@ -90,6 +93,25 @@ const SMALLTALK_NOTE =
   'Ответь коротко и тепло на его языке: поздоровайся или ответь на благодарность и спроси, чем можешь помочь. ' +
   'Ничего не говори о товарах, ценах, наличии и доставке. Верни confidence 100 и needs_human = false.';
 
+/** Только «спасибо» — это не начало разговора, заявку не начинаем. */
+const THANKS = /спасибо|спс|благодар|рахмет|рақмет|rahmet|rakhmet|raxmet|thank/i;
+
+/**
+ * Клиент поздоровался — бот здоровается в ответ, спрашивает, как дела, и
+ * сразу начинает заявку. Без «чем могу помочь?»: клиент ждал бы, а менеджер
+ * получил бы пустой диалог.
+ */
+function greetingNote(asks: string[], greeted: boolean) {
+  return 'Фрагментов базы знаний для этого сообщения нет: клиент здоровается. ' +
+    `Поздоровайся в ответ на его языке${greeted ? '' : ' (ты ещё не здоровался в этом диалоге — представься, как сказано в инструкции)'}, ` +
+    'спроси, как у него дела (по-казахски: «Қалыңыз қалай?»), и в том же сообщении спроси для заказа: ' +
+    `${asks.join(' и ')}. Коротко, одним сообщением, без «чем могу помочь». ` +
+    'Ничего не говори о ценах, наличии и доставке. Верни confidence 100 и needs_human = false.';
+}
+
+/** Клиент сам просит человека или звонок — не держим его заявкой. */
+export const HUMAN_Q = /менеджер|оператор|жив(ой|ым|ому)\s+человек|позвоните|перезвоните|созвон|наберите\s+мне|хабарлас|қоңырау\s*(шал|соғ)|коңырау|звонок|маманмен|маманға|маманга/i;
+
 /**
  * Возврат, обмен, брак, претензия, «деньги отправил» — решает человек. Бот здесь только вредит:
  * пообещает лишнее или, как было, ответит «чем могу помочь?».
@@ -100,6 +122,14 @@ export const MANAGER_ONLY_Q = /ақша\s*(жібер|сал|аудар|түсі
 const KK_LETTERS = /[әғқңөұүһі]/i;
 export function clientLang(text: string, guess?: 'ru' | 'kk'): 'ru' | 'kk' | undefined {
   return KK_LETTERS.test(text) ? 'kk' : guess;
+}
+
+/** Казахский, набранный русскими буквами: «Саламатсыз ба», «калайсыз», «бар ма». */
+const KK_WORDS = /(^|[^а-яё])(саламатсыз|салеметсиз|салем|салам|калайсыз|калыныз|жагдай|рахмет|жаксы|канша|кандай|кайда|керек|алгым|келеди|бар\s+ма|бар\s+ба|жок|иа|ия)($|[^а-яё])/i;
+
+/** Язык короткой реплики без разбора моделью: казахские буквы или слова — kk. */
+export function guessLang(text: string): 'ru' | 'kk' {
+  return clientLang(text) ?? (KK_WORDS.test(text.toLowerCase()) || !/[а-яё]/i.test(text) ? 'kk' : 'ru');
 }
 
 /**
@@ -151,23 +181,33 @@ export async function answerQuestion(params: {
   const ai = getAIFor(choice);
 
   if (isSmallTalk(params.question)) {
+    const known = toLead(params.lead);
+    const missing = leadMissing(known);
+    const greeting = !THANKS.test(params.question) && missing.length > 0;
+    const lang = guessLang(params.question);
+    const greeted = (params.history ?? []).some((m) => m.role === 'assistant');
+    // На приветствие — один вопрос заявки: «Қалыңыз қалай?» уже вопрос.
+    const note = greeting ? greetingNote(missing.slice(0, 1).map((f) => ASK[lang][f]), greeted) : SMALLTALK_NOTE;
     const result = await ai.generate({
       system: buildSystemPrompt(params.config, params.company),
       messages: normalizeHistory([
         ...(params.history ?? []),
-        { role: 'user', content: `${SMALLTALK_NOTE}\n\nСообщение клиента: ${params.question}` },
+        { role: 'user', content: `${note}\n\nСообщение клиента: ${params.question}` },
       ]),
     });
     const parsed = parseAnswer(result.text);
+    // Модель промолчала — на приветствие всё равно отвечаем и начинаем заявку.
+    const answer = parsed.answer || (greeting ? greetingFallback(lang, missing) : '');
     return {
-      answer: parsed.answer,
-      confidence: parsed.answer ? parsed.confidence : 0,
+      answer,
+      confidence: answer ? (parsed.answer ? parsed.confidence : 100) : 0,
       modelConfidence: parsed.confidence,
       topScore: 0,
-      needsHuman: !parsed.answer || parsed.needsHuman,
+      needsHuman: !answer || (!greeting && parsed.needsHuman),
       hits: [],
       usage: { inputTokens: result.inputTokens, outputTokens: result.outputTokens, embedTokens: 0 },
       ai: choice,
+      lead: known,
     };
   }
 
@@ -202,6 +242,16 @@ export async function answerQuestion(params: {
   // Возврат, обмен, брак: условия из базы бот назовёт, но решает менеджер —
   // после ответа диалог всё равно уходит человеку.
   const managerOnly = MANAGER_ONLY_Q.test(params.question);
+
+  // Просит менеджера или позвонить — сразу человеку, без расспросов.
+  if (HUMAN_Q.test(params.question)) {
+    return {
+      answer: '', confidence: 0, modelConfidence: 0, topScore: 0, needsHuman: true, hits: [],
+      usage: { inputTokens, outputTokens, embedTokens: 0 }, ai: choice,
+      understanding: u, humanRequest: true,
+      lead: mergeLead(toLead(params.lead), leadFromUnderstanding(u)),
+    };
+  }
 
   // ── 2. Склад ───────────────────────────────────────────────
   let catalog: Catalog | null = null;
@@ -277,6 +327,19 @@ export async function answerQuestion(params: {
       if (!prev || prev.score < h.score) found.set(h.chunkId, h);
     }
   }
+  // По словам: фрагмент, где есть всё, что написал клиент, — главный
+  // кандидат, даже если «по смыслу» он набрал всего 0,5.
+  const wordSets = [...new Map(texts.map((t) => [t, contentWords(t)])).values()].filter((w) => w.length > 0);
+  const stems = [...new Set(wordSets.flat().map(stem))];
+  // Сбой поиска по словам не должен ронять ответ: остаётся поиск по смыслу.
+  const byWords = await searchChunksByWords(params.companyId, stems).catch((e) => {
+    console.warn('[ai] поиск по словам не удался:', (e as Error).message.slice(0, 200));
+    return [];
+  });
+  for (const h of byWords) {
+    if (!found.has(h.chunkId)) found.set(h.chunkId, h);
+  }
+  for (const [id, h] of found) found.set(id, { ...h, score: blendScore(h.score, wordSets, h.content) });
   const hits = [...found.values()].sort((a, b) => b.score - a.score).slice(0, texts.length > 2 ? 7 : 5);
   const relevant = hits.filter((h) => h.score >= MIN_RELEVANCE);
   const topScore = relevant[0]?.score ?? 0;
@@ -294,11 +357,14 @@ export async function answerQuestion(params: {
   // Не в разговоре о заказе, адресе магазина и возврате — там свой вопрос.
   const selling = !managerOnly && !ordersCtx && !storesCtx;
   const leadAsk = selling ? leadNote(lead) : '';
+  // Заявка не собрана — менеджеру клиента не отдаём: на чего не знаем,
+  // честно говорим «уточнит менеджер» и продолжаем спрашивать.
+  const collecting = selling && !order && leadMissing(lead).length > 0;
+  const noBasis = relevant.length === 0 && !stock;
 
-  // Ни базы, ни склада — до модели даже не идём: дешевле и честнее. Если
-  // клиент только что дал данные для заявки («Айгерім, 38») — идём: нужно
-  // спросить следующий пункт, а не звать менеджера.
-  if (relevant.length === 0 && !stock && !ordersCtx && !storesCtx && !(leadAsk && leadChanged)) {
+  // Ни базы, ни склада — до модели даже не идём: дешевле и честнее. Пока
+  // собираем заявку — идём: нужно ответить клиенту и спросить следующий пункт.
+  if (noBasis && !ordersCtx && !storesCtx && !collecting) {
     return {
       answer: '',
       confidence: 0,
@@ -345,6 +411,8 @@ export async function answerQuestion(params: {
           managerOnly ? '\n(Это решает менеджер — возврат, обмен, брак или клиент сообщает, что оплатил. Коротко ответь: условия из базы знаний (для оплаты — поблагодари) и скажи, что менеджер сейчас проверит и подключится. Ничего не обещай и не подтверждай оплату сам. Нечего сказать по базе — needs_human = true.)' : ''
         }${
           leadAsk ? `\n\n${leadAsk}` : ''
+        }${
+          collecting && noBasis ? `\n\n${NO_FACTS_NOTE}` : ''
         }`,
       },
     ]),
@@ -357,7 +425,9 @@ export async function answerQuestion(params: {
   // Ответ по данным склада опирается на каталог, а не на базу знаний.
   // Клиент дал данные для заявки — ответ «спасибо, а какой размер?» опирается
   // на заявку, а не на базу знаний.
-  const confidence = stock || ordersCtx || storesCtx || (leadAsk && leadChanged) ? parsed.confidence : Math.min(parsed.confidence, Math.round(topScore * 100));
+  const confidence = stock || ordersCtx || storesCtx || (leadAsk && leadChanged) || (collecting && noBasis)
+    ? parsed.confidence
+    : Math.min(parsed.confidence, Math.round(topScore * 100));
 
   const photos = match?.mode === 'pick' && params.catalog?.photoUrl
     ? match.items.slice(0, 3).map((i) => ({
@@ -366,12 +436,28 @@ export async function answerQuestion(params: {
       })).filter((p) => p.url)
     : [];
 
-  const needsHuman = parsed.needsHuman || confidence < params.config.confidenceThreshold;
+  let needsHuman = parsed.needsHuman || confidence < params.config.confidenceThreshold;
   // База не помогла — для покупателя лучше уточнить заказ, чем звать менеджера.
   if (order && (needsHuman || !parsed.answer)) return orderResult({ input: result.inputTokens, output: result.outputTokens, embed: embedTokens });
 
+  // Собираем заявку: не знаем ответа — не выдумываем и не бросаем клиента.
+  // «Это уточнит менеджер» + следующий пункт заявки; вопрос — менеджеру в заявку.
+  let answer = parsed.answer;
+  let leadOut = lead;
+  if (collecting) {
+    // Без опоры в базе цена в ответе — выдумка.
+    const invented = noBasis && PRICE_RE.test(answer);
+    if (needsHuman || invented || !answer) {
+      const unknown = needsHuman || invented;
+      const lang = clientLang(params.question.split('\n').at(-1) ?? params.question, u?.lang) ?? 'ru';
+      answer = leadFallback(lang, leadMissing(lead), unknown);
+      if (unknown) leadOut = addQuestion(lead, params.question);
+    }
+    needsHuman = false;
+  }
+
   return {
-    answer: parsed.answer,
+    answer,
     confidence,
     modelConfidence: parsed.confidence,
     topScore,
@@ -383,7 +469,7 @@ export async function answerQuestion(params: {
     catalog: catalogInfo,
     photos,
     managerOnly,
-    lead,
+    lead: leadOut,
   };
 }
 
@@ -439,9 +525,38 @@ export function draftOrder(u: Understanding, catalog: Catalog | null, match: Cat
 }
 
 const ASK: Record<'ru' | 'kk', Record<OrderField, string>> = {
-  ru: { name: 'как вас зовут', want: 'какую модель хотите', size: 'какой размер', city: 'ваш город', delivery: 'доставка или заберёте в магазине', address: 'адрес доставки', payment: 'как удобнее оплатить' },
-  kk: { name: 'атыңыз кім', want: 'қай модель керек', size: 'қай размер', city: 'қай қаладансыз', delivery: 'жеткізу ме, әлде дүкеннен аласыз ба', address: 'жеткізу мекенжайы', payment: 'қалай төлейсіз' },
+  ru: { name: 'как вас зовут', want: 'что ищете', size: 'какой размер', city: 'из какого вы города', delivery: 'доставка или заберёте в магазине', address: 'адрес доставки', payment: 'как удобнее оплатить' },
+  kk: { name: 'атыңыз кім', want: 'не іздеп жүрсіз', size: 'қандай размер киесіз', city: 'қай қаладан боласыз', delivery: 'жеткізу ме, әлде дүкеннен аласыз ба', address: 'жеткізу мекенжайы', payment: 'қалай төлейсіз' },
 };
+
+const NO_FACTS_NOTE = '(В базе знаний и на складе нет данных по этому сообщению. Если клиент спрашивает факт — цену, наличие, сроки, условия, — не выдумывай: скажи, что это уточнит менеджер, и верни needs_human = true. Если это не вопрос, а ответ клиента на твой вопрос — просто продолжи заявку.)';
+
+/** Цена в ответе: «38 900 ₸», «28900 тг». */
+const PRICE_RE = /\d[\d\s\u00a0\u202f]{1,}\s*(₸|тг|тенге|теңге)/i;
+
+/**
+ * Ответ без модели, когда собираем заявку: на неизвестный вопрос — честно
+ * «уточнит менеджер», и следующий пункт заявки (не больше двух).
+ */
+export function leadFallback(lang: 'ru' | 'kk', missing: OrderField[], unknown: boolean) {
+  const parts = missing.slice(0, 2).map((f) => ASK[lang][f]);
+  const list = parts.join(lang === 'kk' ? ' және ' : ' и ');
+  if (lang === 'kk') {
+    const head = unknown ? 'Бұл сұрақ бойынша менеджер нақты жауап береді.' : 'Жақсы!';
+    return list ? `${head} Ал әзірге айтыңызшы: ${list}?` : head;
+  }
+  const head = unknown ? 'По этому вопросу точно подскажет менеджер.' : 'Хорошо!';
+  return list ? `${head} А пока подскажите, пожалуйста: ${list}?` : head;
+}
+
+/** Приветствие, если модель не ответила: здороваемся и начинаем заявку. */
+export function greetingFallback(lang: 'ru' | 'kk', missing: OrderField[]) {
+  const parts = missing.slice(0, 1).map((f) => ASK[lang][f]);
+  const list = parts.join(lang === 'kk' ? ' және ' : ' и ');
+  return lang === 'kk'
+    ? `Сәлеметсіз бе! Қалыңыз қалай? ${list ? `${list[0]!.toUpperCase()}${list.slice(1)}?` : ''}`.trim()
+    : `Здравствуйте! Как ваши дела? ${list ? `Подскажите, пожалуйста, ${list}?` : ''}`.trim();
+}
 
 /** «Хорошо! Подскажите, пожалуйста: какой размер и в какой город доставить…» */
 export function orderQuestion(order: Pick<OrderDraft, 'missing' | 'lang'>) {

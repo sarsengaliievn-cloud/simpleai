@@ -1,9 +1,9 @@
 import { requireCompany } from '@/lib/session';
-import { answerQuestion, splitReply, hasBalance, recordUsage, billingProvider, formatTiyn, aiErrorReason, orderQuestion, orderConfirmation, partnerReply } from '@wa/core';
+import { answerQuestion, splitReply, hasBalance, recordUsage, billingProvider, formatTiyn, aiErrorReason, orderQuestion, orderConfirmation, partnerReply, toLead, leadLines } from '@wa/core';
 
 export const dynamic = 'force-dynamic';
 
-type Body = { question?: unknown; history?: unknown };
+type Body = { question?: unknown; history?: unknown; lead?: unknown };
 
 /**
  * Один вопрос к ассистенту без отправки в WhatsApp.
@@ -53,7 +53,11 @@ export async function POST(request: Request) {
       catalog: config.catalogUrl.trim()
         ? { url: config.catalogUrl.trim(), productUrl: config.catalogProductUrl.trim() || null, photoUrl: config.catalogPhotos ? config.catalogPhotoUrl.trim() || null : null }
         : null,
+      // Заявку тестовый чат хранит у себя и присылает обратно — как сделка в WhatsApp.
+      lead: toLead(body.lead),
     });
+    const lead = result.lead ?? toLead(body.lead);
+    const leadInfo = { lead, leadLines: leadLines(lead) };
     if (config.lastErrorAt) await db.aIConfiguration.updateMany({ data: { lastErrorAt: null, lastError: null } });
 
     const charged = await recordUsage(company.id, 'playground', {
@@ -66,7 +70,7 @@ export async function POST(request: Request) {
       const text = partnerReply(result.partner.lang);
       return Response.json({
         answer: text, cost: formatTiyn(charged), parts: [text], confidence: 100, needsHuman: false,
-        threshold: config.confidenceThreshold, hits: [], understanding: result.understanding,
+        threshold: config.confidenceThreshold, hits: [], understanding: result.understanding, ...leadInfo,
         order: { summary: 'Пишет не покупатель (сотрудничество, реклама) — бот не рассказывает про товары, диалог уходит людям.', missing: [] },
       });
     }
@@ -86,11 +90,13 @@ export async function POST(request: Request) {
         threshold: config.confidenceThreshold,
         hits: [],
         understanding: result.understanding,
+        ...leadInfo,
         order: ask ? null : { summary: result.order.summary, missing: result.order.missing },
       });
     }
 
     return Response.json({
+      ...leadInfo,
       understanding: result.understanding,
       catalog: result.catalog,
       photos: result.photos ?? [],

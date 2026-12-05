@@ -1,18 +1,23 @@
 /**
- * Заявка на покупку: бот готовит продажу — по ходу разговора собирает имя,
- * что хочет, размер, город, доставку/адрес и оплату. Помнит, что клиент уже
+ * Заявка на покупку: бот готовит продажу — по ходу разговора собирает, что
+ * клиент ищет, размер, город, имя, доставку/адрес и оплату. Помнит, что клиент уже
  * сказал (хранится в сделке), и спрашивает только недостающее, по порядку.
  * Всё собрано — менеджеру уходит готовая заявка.
  */
 import type { Understanding } from './ai/understand.js';
 
-export type Lead = { name: string; want: string; size: string; city: string; delivery: string; address: string; payment: string };
-export type LeadField = keyof Lead;
+export type LeadField = 'name' | 'want' | 'size' | 'city' | 'delivery' | 'address' | 'payment';
+/** Пункты заявки и вопросы клиента, на которые у бота не было ответа (их закроет менеджер). */
+export type Lead = Record<LeadField, string> & { questions: string };
 
-/** Порядок вопросов, как решил владелец: имя → что хочет → размер → город → доставка/адрес → оплата. */
-export const LEAD_ORDER: LeadField[] = ['name', 'want', 'size', 'city', 'delivery', 'address', 'payment'];
+/**
+ * Порядок вопросов, как решил владелец: сначала что ищет (бот сразу
+ * показывает модели), размер и город (есть ли что продать), потом имя,
+ * получение и оплата — когда клиент уже увлёкся.
+ */
+export const LEAD_ORDER: LeadField[] = ['want', 'size', 'city', 'name', 'delivery', 'address', 'payment'];
 
-export const emptyLead = (): Lead => ({ name: '', want: '', size: '', city: '', delivery: '', address: '', payment: '' });
+export const emptyLead = (): Lead => ({ name: '', want: '', size: '', city: '', delivery: '', address: '', payment: '', questions: '' });
 
 /** Из JSON сделки — только строки известных полей. */
 export function toLead(raw: unknown): Lead {
@@ -22,8 +27,22 @@ export function toLead(raw: unknown): Lead {
       const v = (raw as Record<string, unknown>)[f];
       if (typeof v === 'string') lead[f] = v.trim().slice(0, 200);
     }
+    const q = (raw as Record<string, unknown>).questions;
+    if (typeof q === 'string') lead.questions = q.trim().slice(0, 600);
   }
   return lead;
+}
+
+/**
+ * Вопрос, на который в базе нет ответа: бот говорит «уточнит менеджер» и
+ * продолжает заявку, а вопрос попадает менеджеру вместе с ней.
+ */
+export function addQuestion(lead: Lead, question: string): Lead {
+  const q = question.replace(/\s+/g, ' ').trim().slice(0, 160);
+  if (!q) return lead;
+  const list = lead.questions ? lead.questions.split(' | ') : [];
+  if (list.includes(q)) return lead;
+  return { ...lead, questions: [...list, q].slice(-4).join(' | ') };
 }
 
 /** Что из сообщения клиента идёт в заявку. */
@@ -57,7 +76,7 @@ export function leadMissing(lead: Lead): LeadField[] {
   });
 }
 
-export const leadStarted = (lead: Lead) => LEAD_ORDER.some((f) => !!lead[f]);
+export const leadStarted = (lead: Lead) => LEAD_ORDER.some((f) => !!lead[f]) || !!lead.questions;
 
 const LABEL: Record<LeadField, string> = {
   name: 'имя',
@@ -81,6 +100,7 @@ export function leadLines(lead: Lead): string[] {
     ['Получение', lead.delivery],
     [isPickup(lead.delivery) ? 'Магазин' : 'Адрес', lead.address],
     ['Оплата', lead.payment],
+    ['Вопросы без ответа', lead.questions],
   ];
   return rows.filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`);
 }

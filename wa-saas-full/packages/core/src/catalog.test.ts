@@ -77,9 +77,9 @@ describe('готов купить', () => {
   const base = { query: '', intent: 'buy' as const, lang: 'ru' as const, article: '', model: '', size: '', gender: '', kind: '', season: '', color: '', maxPrice: null, city: '', delivery: '', payment: '' };
   it('вопрос о недостающем — по-русски и по-казахски', () => {
     const o = draftOrder(base, catalog, null, source, emptyLead());
-    expect(o.missing).toEqual(['name', 'want', 'size', 'city', 'delivery', 'payment']);
-    expect(orderQuestion({ missing: ['size', 'city'], lang: 'ru' })).toBe('Хорошо! Подскажите, пожалуйста, какой размер и ваш город?');
-    expect(orderQuestion({ missing: ['size'], lang: 'kk' })).toBe('Жақсы! Нақтылап жіберіңізші: қай размер?');
+    expect(o.missing).toEqual(['want', 'size', 'city', 'name', 'delivery', 'payment']);
+    expect(orderQuestion({ missing: ['size', 'city'], lang: 'ru' })).toBe('Хорошо! Подскажите, пожалуйста, какой размер и из какого вы города?');
+    expect(orderQuestion({ missing: ['size'], lang: 'kk' })).toBe('Жақсы! Нақтылап жіберіңізші: қандай размер киесіз?');
   });
   it('всё есть — сводка с наличием для менеджера', () => {
     const u = { ...base, article: 'Z-701', size: '42', city: 'Астана', delivery: 'Казпочта', payment: 'Kaspi' };

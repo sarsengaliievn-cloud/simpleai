@@ -78,6 +78,35 @@ export async function searchChunks(
   return rows.map((r) => ({ ...r, score: Math.max(0, 1 - Number(r.distance)) }));
 }
 
+/**
+ * Фрагменты, где встречается хоть одно из слов клиента (без учёта регистра).
+ * Оценку по словам считает вызывающий — здесь только кандидаты, которых
+ * поиск по смыслу мог не поднять в первую пятёрку.
+ */
+export async function searchChunksByWords(companyId: string, words: string[], limit = 60): Promise<SearchHit[]> {
+  const escape = (w: string) => w.replace(/[\\%_]/g, (c) => `\\${c}`);
+  // «38900» в тексте базы обычно «38 900»: «_» — любой один знак (пробел, точка).
+  const patterns = words.slice(0, 12).flatMap((w) => /^\d{4,}$/.test(w)
+    ? [`%${w}%`, `%${w.slice(0, -3)}_${w.slice(-3)}%`]
+    : [`%${escape(w)}%`]);
+  if (!patterns.length) return [];
+  const rows = await prisma.$queryRaw<
+    Array<{ chunkId: string; documentId: string; documentTitle: string; ordinal: number; content: string }>
+  >(Prisma.sql`
+    SELECT c.id            AS "chunkId",
+           c."documentId"  AS "documentId",
+           d.title         AS "documentTitle",
+           c.ordinal       AS "ordinal",
+           c.content       AS "content"
+    FROM knowledge_chunks c
+    JOIN knowledge_documents d ON d.id = c."documentId"
+    WHERE c."companyId" = ${companyId}::uuid
+      AND c.content ILIKE ANY(${patterns}::text[])
+    LIMIT ${limit}
+  `);
+  return rows.map((r) => ({ ...r, score: 0 }));
+}
+
 export async function deleteChunks(companyId: string, documentId: string) {
   await prisma.$executeRaw`
     DELETE FROM knowledge_chunks

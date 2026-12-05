@@ -24,6 +24,7 @@ import {
   orderConfirmation,
   moveLeadReady,
   leadStarted,
+  leadLines,
   partnerReply,
   sendWhatsAppMedia,
   assertPublicUrl,
@@ -236,11 +237,15 @@ export async function generateAiReply({ companyId, conversationId, inboundMessag
     await handOff(
       db,
       conversationId,
-      result.managerOnly
+      (result.humanRequest
+        ? 'Клиент просит менеджера или звонок — диалог передан менеджеру'
+        : result.managerOnly
         ? 'Ассистент передал диалог менеджеру: возврат, обмен, брак или оплата — решает менеджер'
         : result.confidence === 0 && result.topScore === 0
         ? 'Ассистент передал диалог менеджеру: в базе знаний нет ответа на этот вопрос'
-        : `Ассистент передал диалог менеджеру: уверенность ${result.confidence}% при пороге ${config.confidenceThreshold}%`,
+        : `Ассистент передал диалог менеджеру: уверенность ${result.confidence}% при пороге ${config.confidenceThreshold}%`)
+        // Что бот успел узнать — менеджеру не нужно переспрашивать.
+        + (result.lead && leadStarted(result.lead) ? `\nЗаявка: ${leadLines(result.lead).join('; ')}` : ''),
       { topScore: result.topScore, modelConfidence: result.modelConfidence },
     );
     console.log(`[ai] ${conversationId}: передано менеджеру (${result.confidence}%)`);
@@ -499,7 +504,8 @@ async function handOff(db: Db, conversationId: string, text: string, metadata: R
       text,
       status: 'SENT',
       sentAt: new Date(),
-      metadata,
+      // handoff — для уведомлений: «бот передал клиента, нужен менеджер».
+      metadata: { ...metadata, handoff: true },
     } as never,
   });
   // Бот отдал диалог — следующему по очереди менеджеру на смене.
