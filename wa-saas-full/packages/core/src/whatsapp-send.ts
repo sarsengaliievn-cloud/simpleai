@@ -78,7 +78,7 @@ export function sendErrorText(error: unknown): string {
 /** Фото, видео или файл менеджера: загрузка в Meta и отправка клиенту. */
 export async function sendWhatsAppMedia(
   db: TenantClient,
-  input: { phoneNumberRowId: string; to: string; kind: 'image' | 'video' | 'document'; data: Buffer; mimeType: string; fileName?: string; caption?: string },
+  input: { phoneNumberRowId: string; to: string; kind: 'image' | 'video' | 'document' | 'audio'; data: Buffer; mimeType: string; fileName?: string; caption?: string; voice?: boolean },
 ): Promise<SendResult & { mediaId: string }> {
   const { number, accessToken } = await resolveNumber(db, input.phoneNumberRowId);
   try {
@@ -90,6 +90,7 @@ export async function sendWhatsAppMedia(
       mimeType: input.mimeType,
       fileName: input.fileName,
       caption: input.caption,
+      voice: input.voice,
       accessToken,
     });
   } catch (error) {

@@ -159,8 +159,10 @@ export class CloudApiWhatsAppProvider implements WhatsAppProvider {
     if (!uploaded.id) throw new WhatsAppSendError('нет id файла', 'no_id', 'WhatsApp не принял файл.', true);
 
     // 2. Само сообщение со ссылкой на загруженный файл.
-    const media: Record<string, string> = { id: uploaded.id };
-    if (message.caption) media.caption = message.caption;
+    const media: Record<string, string | boolean> = { id: uploaded.id };
+    // У аудио подписи не бывает — Meta отклонит сообщение с caption.
+    if (message.caption && message.kind !== 'audio') media.caption = message.caption;
+    if (message.kind === 'audio' && message.voice) media.voice = true;
     if (message.kind === 'document' && message.fileName) media.filename = message.fileName;
     const data = await this.call<{ messages?: Array<{ id: string }> }>(`${message.phoneNumberId}/messages`, message, {
       method: 'POST',

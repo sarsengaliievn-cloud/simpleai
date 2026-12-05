@@ -24,11 +24,13 @@ export interface OutboundTemplateMessage extends SendAuth {
 export interface OutboundMediaMessage extends SendAuth {
   phoneNumberId: string;
   to: string;
-  kind: 'image' | 'video' | 'document';
+  kind: 'image' | 'video' | 'document' | 'audio';
   data: Buffer;
   mimeType: string;
   fileName?: string;
   caption?: string;
+  /** Голосовое (Ogg/Opus): у клиента — с микрофоном, как записанное в WhatsApp. */
+  voice?: boolean;
 }
 
 export interface SendResult {

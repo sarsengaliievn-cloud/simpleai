@@ -6,6 +6,10 @@ import { sendMessage, takeOver, returnToAi, markRead } from '@/app/conversations
 import { initials, avatarColor, clockWithDay } from '@/lib/format';
 import { CloseChat } from './CloseChat';
 import { TemplateSender, type ApprovedTemplate } from './TemplateSender';
+import { EmojiPicker } from './EmojiPicker';
+import { useVoiceRecorder, voiceFileName, VOICE_MAX_SEC, type Voice } from './useVoiceRecorder';
+
+const clock = (sec: number) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
 
 type Message = {
   id: string;
@@ -130,6 +134,28 @@ export function ThreadView({
     void markRead(conversation.id);
   }, [conversation.id]);
 
+  // Открыли диалог — курсор сразу в поле ввода (на компьютере; на телефоне
+  // это открыло бы клавиатуру поверх переписки).
+  useEffect(() => {
+    if (window.matchMedia('(pointer: fine)').matches) box.current?.focus();
+  }, [conversation.id]);
+
+  // После отправки курсор остаётся в поле — можно сразу писать дальше.
+  const focusBox = () => requestAnimationFrame(() => box.current?.focus());
+
+  /** Смайлик — туда, где стоит курсор, и курсор сразу после него. */
+  const insertAtCursor = (piece: string) => {
+    const el = box.current;
+    const from = el?.selectionStart ?? text.length;
+    const to = el?.selectionEnd ?? text.length;
+    setText(text.slice(0, from) + piece + text.slice(to));
+    requestAnimationFrame(() => {
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(from + piece.length, from + piece.length);
+    });
+  };
+
   useEffect(() => {
     bottom.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length]);
@@ -144,9 +170,22 @@ export function ThreadView({
       const result = await sendMessage(conversation.id, body);
       if (!result.ok) {
         setError(result.error);
-        setText(body);
+        // Пока отправлялось, могли начать следующее — не затираем его.
+        setText((now) => (now.trim() ? now : body));
       } else router.refresh();
+      focusBox();
     });
+  };
+
+  /** Файл и голосовое уходят одним путём. */
+  const postMedia = async (form: FormData, fallback: string) => {
+    const res = await fetch(`/api/conversations/${conversation.id}/media`, { method: 'POST', body: form }).catch(() => null);
+    const json = res ? await res.json().catch(() => ({})) : {};
+    if (!res || !res.ok) {
+      setError(json.error ?? fallback);
+      return false;
+    }
+    return true;
   };
 
   // Файл уходит отдельным запросом: server action не принимает файлы больше 1 МБ.
@@ -158,18 +197,51 @@ export function ThreadView({
       const form = new FormData();
       form.append('file', file);
       form.append('caption', caption);
-      const res = await fetch(`/api/conversations/${conversation.id}/media`, { method: 'POST', body: form }).catch(() => null);
-      const json = res ? await res.json().catch(() => ({})) : {};
-      if (!res || !res.ok) {
-        setError(json.error ?? 'Не удалось отправить файл — попробуйте ещё раз');
-        return;
-      }
+      if (!(await postMedia(form, 'Не удалось отправить файл — попробуйте ещё раз'))) { focusBox(); return; }
       setFile(null);
-      setText('');
+      setText((now) => (now === caption ? '' : now));
       if (fileInput.current) fileInput.current.value = '';
       router.refresh();
+      focusBox();
     });
   };
+
+  // ── Голосовое ──
+  const sendVoice = (voice: Voice) => {
+    if (voice.seconds < 1) { setError('Запись слишком короткая — скажите хотя бы пару слов'); focusBox(); return; }
+    setError(null);
+    start(async () => {
+      const form = new FormData();
+      form.append('file', new File([voice.blob], voiceFileName(voice.mime), { type: voice.mime }));
+      form.append('voice', '1');
+      if (await postMedia(form, 'Не удалось отправить голосовое — попробуйте ещё раз')) router.refresh();
+      focusBox();
+    });
+  };
+  const recorder = useVoiceRecorder(sendVoice);
+  const recording = recorder.state !== 'idle';
+  const startVoice = async () => {
+    setError(null);
+    const problem = await recorder.start();
+    if (problem) setError(problem);
+  };
+  const finishVoice = async () => {
+    const voice = await recorder.stop();
+    if (voice) sendVoice(voice);
+  };
+
+  // Другой диалог — недописанное голосовое не должно уйти не тому клиенту.
+  useEffect(() => () => recorder.cancel(), [conversation.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!recording) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { recorder.cancel(); focusBox(); }
+      if (e.key === 'Enter' && recorder.state === 'recording') { e.preventDefault(); void finishVoice(); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div className="thread">
@@ -272,46 +344,83 @@ export function ThreadView({
             </div>
           )}
           <input ref={fileInput} type="file" hidden accept="image/jpeg,image/png,video/mp4,video/3gpp,application/pdf,.doc,.docx,.xls,.xlsx,.txt"
-                 onChange={(e) => { setFile(e.target.files?.[0] ?? null); setError(null); }} />
-          <button type="button" className="btn btn-ghost compose-icon" title="Фото, видео или файл" aria-label="Прикрепить файл"
-                  disabled={!conversation.windowOpen || pending} onClick={() => fileInput.current?.click()}>
-            📎
-          </button>
-          {quickReplies.length > 0 && (
-            <button type="button" className="btn btn-ghost compose-icon" title="Быстрые ответы" aria-label="Быстрые ответы"
-                    disabled={!conversation.windowOpen || pending} onClick={() => setQuickOpen((v) => !v)}>
-              ⚡
-            </button>
+                 onChange={(e) => { setFile(e.target.files?.[0] ?? null); setError(null); focusBox(); }} />
+          {recording ? (
+            <>
+              <button type="button" className="btn btn-ghost compose-icon" title="Отменить запись (Esc)" aria-label="Отменить запись"
+                      onClick={() => { recorder.cancel(); focusBox(); }}>
+                ✕
+              </button>
+              <div className="rec-bar" role="status" aria-live="polite">
+                <span className={`rec-dot ${recorder.state === 'recording' ? 'on' : ''}`} aria-hidden />
+                <b>{recorder.state === 'starting' ? 'Включаю микрофон…' : `Запись ${clock(recorder.seconds)}`}</b>
+                <span className="tiny muted rec-hint">
+                  {recorder.seconds >= VOICE_MAX_SEC - 30 ? `уйдёт сама в ${clock(VOICE_MAX_SEC)}` : 'Enter — отправить, Esc — отменить'}
+                </span>
+              </div>
+              <button type="button" className="btn btn-primary compose-send" onClick={() => void finishVoice()}
+                      disabled={recorder.state !== 'recording'} title="Отправить голосовое">
+                <span className="send-label">Отправить</span><span className="send-ic" aria-hidden>➤</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button type="button" className="btn btn-ghost compose-icon" title="Фото, видео или файл" aria-label="Прикрепить файл"
+                      disabled={!conversation.windowOpen || pending} onClick={() => fileInput.current?.click()}>
+                📎
+              </button>
+              {quickReplies.length > 0 && (
+                <button type="button" className="btn btn-ghost compose-icon" title="Быстрые ответы" aria-label="Быстрые ответы"
+                        disabled={!conversation.windowOpen || pending} onMouseDown={(e) => e.preventDefault()} onClick={() => setQuickOpen((v) => !v)}>
+                  ⚡
+                </button>
+              )}
+              <div className="compose-emoji">
+                <EmojiPicker onPick={insertAtCursor} disabled={!conversation.windowOpen} />
+              </div>
+              <textarea
+                ref={box}
+                rows={1}
+                className="input reply-box"
+                placeholder={conversation.windowOpen ? (quickReplies.length ? 'Сообщение… «/» — быстрые ответы' : 'Написать сообщение…') : 'Окно закрыто — нужен шаблон'}
+                value={text}
+                // Не блокируем поле, пока сообщение уходит: курсор остаётся,
+                // можно сразу писать следующее.
+                disabled={!conversation.windowOpen}
+                onChange={(e) => { setText(e.target.value); setQuickIndex(0); }}
+                onBlur={() => setQuickOpen(false)}
+                onKeyDown={(e) => {
+                  if (quickShown.length > 0) {
+                    if (e.key === 'ArrowDown') { e.preventDefault(); setQuickIndex((i) => (i + 1) % quickShown.length); return; }
+                    if (e.key === 'ArrowUp') { e.preventDefault(); setQuickIndex((i) => (i - 1 + quickShown.length) % quickShown.length); return; }
+                    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); applyQuick(quickShown[quickIndex] ?? quickShown[0]!); return; }
+                    if (e.key === 'Escape') { setQuickOpen(false); if (slash !== null) setText(''); return; }
+                  }
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    submit();
+                  }
+                }}
+              />
+              {!text.trim() && !file && !pending ? (
+                <button type="button" className="btn btn-ghost compose-icon compose-mic" title="Записать голосовое" aria-label="Записать голосовое"
+                        disabled={!conversation.windowOpen || pending} onClick={() => void startVoice()}>
+                  🎤
+                </button>
+              ) : (
+                <button
+                  className="btn btn-primary compose-send"
+                  // Кнопка не забирает фокус у поля ввода.
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={submit}
+                  disabled={!conversation.windowOpen || pending || (slash !== null && quickShown.length > 0)}
+                  title="Отправить (Enter)"
+                >
+                  <span className="send-label">{pending ? 'Отправляю…' : 'Отправить'}</span><span className="send-ic" aria-hidden>{pending ? '…' : '➤'}</span>
+                </button>
+              )}
+            </>
           )}
-          <textarea
-            ref={box}
-            rows={1}
-            className="input reply-box"
-            placeholder={conversation.windowOpen ? (quickReplies.length ? 'Сообщение… «/» — быстрые ответы' : 'Написать сообщение…') : 'Окно закрыто — нужен шаблон'}
-            value={text}
-            disabled={!conversation.windowOpen || pending}
-            onChange={(e) => { setText(e.target.value); setQuickIndex(0); }}
-            onBlur={() => setQuickOpen(false)}
-            onKeyDown={(e) => {
-              if (quickShown.length > 0) {
-                if (e.key === 'ArrowDown') { e.preventDefault(); setQuickIndex((i) => (i + 1) % quickShown.length); return; }
-                if (e.key === 'ArrowUp') { e.preventDefault(); setQuickIndex((i) => (i - 1 + quickShown.length) % quickShown.length); return; }
-                if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); applyQuick(quickShown[quickIndex] ?? quickShown[0]!); return; }
-                if (e.key === 'Escape') { setQuickOpen(false); if (slash !== null) setText(''); return; }
-              }
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                submit();
-              }
-            }}
-          />
-          <button
-            className="btn btn-primary"
-            onClick={submit}
-            disabled={!conversation.windowOpen || pending || (!file && !text.trim()) || (slash !== null && quickShown.length > 0)}
-          >
-            {pending ? 'Отправляю…' : 'Отправить'}
-          </button>
         </div>
         <div className="tiny muted" style={{ marginTop: 7 }}>
           {conversation.windowOpen

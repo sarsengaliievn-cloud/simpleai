@@ -1,15 +1,18 @@
 import { requireCompany } from '@/lib/session';
-import { assertCanSendFreeText, sendWhatsAppMedia, sendErrorText } from '@wa/core';
+import { assertCanSendFreeText, sendWhatsAppMedia, sendErrorText, webmToOggOpus, VoiceFormatError } from '@wa/core';
 import { cacheMedia } from '@/lib/media-cache';
 
 export const dynamic = 'force-dynamic';
 
-/** Лимиты WhatsApp: фото JPG/PNG до 5 МБ, видео MP4/3GP до 16 МБ; документы — до 25 МБ (столько пропускает сервер). */
+/** Лимиты WhatsApp: фото JPG/PNG до 5 МБ, видео MP4/3GP и аудио до 16 МБ; документы — до 25 МБ (столько пропускает сервер). */
 const IMAGE = new Set(['image/jpeg', 'image/png']);
 const VIDEO = new Set(['video/mp4', 'video/3gpp']);
+/** Аудио, которое WhatsApp принимает как есть (Safari пишет голос в audio/mp4). */
+const AUDIO = new Set(['audio/ogg', 'audio/mp4', 'audio/aac', 'audio/mpeg', 'audio/amr']);
 const MB = 1024 * 1024;
 
-function classify(mime: string, size: number): { kind: 'image' | 'video' | 'document'; error?: string } {
+function classify(mime: string, size: number): { kind: 'image' | 'video' | 'document' | 'audio'; error?: string } {
+  if (AUDIO.has(mime)) return size > 16 * MB ? { kind: 'audio', error: 'Аудио больше 16 МБ — WhatsApp не примет.' } : { kind: 'audio' };
   if (IMAGE.has(mime)) return size > 5 * MB ? { kind: 'image', error: 'Фото больше 5 МБ — WhatsApp не примет. Сожмите или отправьте файлом.' } : { kind: 'image' };
   if (VIDEO.has(mime)) return size > 16 * MB ? { kind: 'video', error: 'Видео больше 16 МБ — WhatsApp не примет. Обрежьте или сожмите его.' } : { kind: 'video' };
   return size > 25 * MB ? { kind: 'document', error: 'Файл больше 25 МБ.' } : { kind: 'document' };
@@ -45,12 +48,28 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   const caption = String(form.get('caption') ?? '').trim().slice(0, 1024);
   if (!(file instanceof File) || file.size === 0) return Response.json({ error: 'Выберите файл' }, { status: 400 });
 
-  const mimeType = file.type || 'application/octet-stream';
-  const { kind, error } = classify(mimeType, file.size);
-  if (error) return Response.json({ error }, { status: 400 });
+  // «audio/webm;codecs=opus» → «audio/webm»: параметры кодека Meta не нужны.
+  let mimeType = (file.type || 'application/octet-stream').split(';')[0]!.trim().toLowerCase();
+  if (mimeType === 'audio/x-m4a') mimeType = 'audio/mp4';
+  let data = Buffer.from(await file.arrayBuffer());
+  let fileName = file.name.replace(/[\r\n"]/g, '').slice(0, 200) || 'file';
 
-  const data = Buffer.from(await file.arrayBuffer());
-  const fileName = file.name.replace(/[\r\n"]/g, '').slice(0, 200) || 'file';
+  // Голосовое с микрофона. Chrome и Edge пишут WebM — WhatsApp его не
+  // примет, перекладываем звук в Ogg/Opus: у клиента это обычное голосовое.
+  const voice = form.get('voice') === '1';
+  if (mimeType === 'audio/webm') {
+    try {
+      data = Buffer.from(webmToOggOpus(new Uint8Array(data)));
+    } catch (err) {
+      console.error('[send-media] голосовое не разобрано:', (err as Error).message);
+      return Response.json({ error: err instanceof VoiceFormatError ? `Запись не получилась: ${err.message}. Попробуйте ещё раз.` : 'Не удалось обработать запись — попробуйте ещё раз' }, { status: 400 });
+    }
+    mimeType = 'audio/ogg';
+    fileName = 'voice.ogg';
+  }
+
+  const { kind, error } = classify(mimeType, data.length);
+  if (error) return Response.json({ error }, { status: 400 });
 
   let sent: { providerMessageId: string; mediaId: string };
   try {
@@ -61,7 +80,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       data,
       mimeType,
       fileName,
-      caption: caption || undefined,
+      caption: kind === 'audio' ? undefined : caption || undefined,
+      // Голосовое — только Ogg/Opus; mp4 из Safari уйдёт обычным аудио.
+      voice: kind === 'audio' && voice && mimeType === 'audio/ogg',
     });
   } catch (err) {
     console.error('[send-media] WhatsApp не принял файл:', (err as Error).message);
@@ -76,12 +97,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       authorType: 'MANAGER',
       authorUserId: user.id,
       type: kind.toUpperCase(),
-      text: caption || null,
+      text: kind === 'audio' ? null : caption || null,
       mediaMimeType: mimeType,
       providerMessageId: sent.providerMessageId,
       status: 'SENT',
       sentAt: now,
-      metadata: { mediaId: sent.mediaId, fileName },
+      metadata: { mediaId: sent.mediaId, fileName, ...(kind === 'audio' && voice ? { voice: true } : {}) },
     } as never,
     select: { id: true },
   });
