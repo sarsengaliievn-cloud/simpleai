@@ -34,7 +34,7 @@ import { answerQuestion, HUMAN_Q, leadFallback } from './rag.js';
 
 const config = { role: '', goals: [], tone: 'дружелюбный', languages: ['ru', 'kk'], forbidden: '', extraRules: '', advancedMode: false, advancedPrompt: '', confidenceThreshold: 70 };
 const ask = (question: string, lead?: unknown, history: any[] = []) =>
-  answerQuestion({ companyId: 'c', company: { name: 'SHOQAI' }, config, question, lead, history });
+  answerQuestion({ companyId: 'c', company: { name: 'SHOQAI' }, config, question, lead, history, photo: question.startsWith('[Фото') });
 const lastPrompt = () => fake.calls.at(-1).messages.at(-1).content as string;
 
 beforeEach(() => {
@@ -112,6 +112,25 @@ describe('нет ответа в базе — не бросаем клиента
     fake.reply = { answer: '', confidence: 0, needs_human: true };
     const r = await ask('Зейнеткерлерге жеңілдік бар ма?', full);
     expect(r.needsHuman).toBe(true);
+  });
+});
+
+describe('фото клиента', () => {
+  it('фото + «Бағасы қанша?»: модель видит описание и правило про похожие; что ищет — в заявку', async () => {
+    fake.understand = { query: 'черные зимние ботинки цена', intent: 'buy', kind: 'ботинки', season: 'зима', color: 'черный' };
+    fake.reply = { answer: 'Ұқсас модельдер бар: … Қандай размер киесіз және қай қаладан боласыз?', confidence: 90, needs_human: false };
+    const r = await ask('[Фото клиента: черные зимние ботинки, мех внутри]\nБағасы қанша?', undefined);
+    expect(lastPrompt()).toMatch(/как «похожие»/);
+    expect(r.needsHuman).toBe(false);
+    expect(r.lead?.want).toBe('ботинки, зима, черный');
+  });
+  it('похожих не нашла — «фото көрдім, менеджер нақтылайды» и размер с городом, без передачи', async () => {
+    fake.understand = { query: 'ботинки цена', intent: 'buy', kind: 'ботинки', lang: 'kk' };
+    fake.reply = { answer: '', confidence: 20, needs_human: true };
+    const r = await answerQuestion({ companyId: 'c', company: { name: 'SHOQAI' }, config, question: '[Фото клиента: черные ботинки]\nБағасы қанша?', photo: true });
+    expect(r.needsHuman).toBe(false);
+    expect(r.answer).toBe('Фотоны көрдім! Бұл модельді және бағасын менеджер нақтылап береді. Ал әзірге айтыңызшы: қандай размер киесіз және қай қаладан боласыз?');
+    expect(r.lead?.questions).toMatch(/Бағасы қанша/);
   });
 });
 

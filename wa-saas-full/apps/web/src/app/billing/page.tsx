@@ -15,6 +15,7 @@ const KIND: Record<string, string> = {
   playground: 'Тестовый чат и проверка поиска',
   knowledge: 'База знаний (загрузка документов)',
   voice: 'Расшифровка голосовых',
+  photo: 'Фото клиентов: что на фото',
   stages: 'ИИ: этапы клиентов',
 };
 const TX: Record<string, string> = { topup: 'Пополнение', bonus: 'Бонус', adjust: 'Корректировка' };

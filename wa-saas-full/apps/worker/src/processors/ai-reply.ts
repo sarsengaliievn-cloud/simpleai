@@ -9,6 +9,7 @@ import {
   typingDelayMs,
   decryptSecret,
   transcribeAudio,
+  describePhoto,
   hasBalance,
   recordUsage,
   resolveAI,
@@ -119,15 +120,28 @@ export async function generateAiReply({ companyId, conversationId, inboundMessag
     message.text = await transcribeVoice(db, message.id, meta.mediaId, conversation.phoneNumber?.account.accessToken, { companyId, conversationId, choice });
   }
 
+  // ── Фото → описание ────────────────────────
+  // Бот смотрит на фото («чёрные зимние ботинки, мех внутри») и ищет
+  // похожие на складе: клиент получает ответ, а не «передаю менеджеру».
+  const seen = new Map<string, string>();
+  if (tail.some((m) => m.type === 'IMAGE') && !tail.some((m) => NEEDS_EYES.has(m.type) && m.type !== 'IMAGE')) {
+    const token = conversation.phoneNumber?.account.accessToken;
+    for (const m of tail.filter((x) => x.type === 'IMAGE').slice(-3)) {
+      const meta = (m.metadata ?? {}) as { mediaId?: string; photoText?: string };
+      const text = meta.photoText ?? (meta.mediaId ? await seePhoto(db, m.id, meta.mediaId, token, { companyId, conversationId, choice }) : null);
+      if (text) seen.set(m.id, text);
+    }
+  }
+
   // ── Вложения, которых ассистент не понимает ─
-  // Фото с подписью «такие есть?» тоже сюда: без картинки ассистент
+  // Фото, которое не удалось разглядеть, — сюда: без картинки ассистент
   // ответил бы наугад, а это ровно то, что запрещает базовое правило.
   // Фото и задан «ответ на фото» — бот сам отвечает (каталог, просьба написать
   // артикул) и ведёт разговор дальше. Повторное фото в течение 2 часов —
   // значит, клиент так и не нашёл модель: зовём человека.
-  const blind = (m: (typeof tail)[number]) => (m.type === 'AUDIO' && !m.text) || NEEDS_EYES.has(m.type);
+  const blind = (m: (typeof tail)[number]) => (m.type === 'AUDIO' && !m.text) || (NEEDS_EYES.has(m.type) && !seen.has(m.id));
   const photoReply = config.photoReply.trim();
-  if (photoReply && tail.some((m) => m.type === 'IMAGE') && !tail.some((m) => blind(m) && m.type !== 'IMAGE')) {
+  if (photoReply && tail.some((m) => m.type === 'IMAGE' && blind(m)) && !tail.some((m) => blind(m) && m.type !== 'IMAGE')) {
     const recent = await db.message.findFirst({
       where: { conversationId, authorType: 'AI', createdAt: { gte: new Date(Date.now() - PHOTO_REPEAT_MS) }, metadata: { path: ['photoReply'], equals: true } },
       select: { id: true },
@@ -155,14 +169,19 @@ export async function generateAiReply({ companyId, conversationId, inboundMessag
     return;
   }
 
-  const question = tail.map((m) => m.text).filter(Boolean).join('\n');
+  // Фото — описанием в скобках, подпись к фото — следом.
+  const asText = (m: (typeof ordered)[number], photo: string | undefined) =>
+    photo ? `[Фото клиента: ${photo}]${m.text ? `\n${m.text}` : ''}` : m.text;
+  const question = tail.map((m) => asText(m, seen.get(m.id))).filter(Boolean).join('\n');
   // Только стикеры и реакции — отвечать не на что, менеджера тоже не дёргаем.
   if (!question) return;
 
   // Память диалога: всё, что было до этой серии вопросов.
+  // Фото, которые бот уже разглядел раньше, — тоже в памяти, описанием.
   const history = ordered.slice(0, tailStart)
-    .filter((m) => m.text)
-    .map((m) => ({ role: m.direction === 'INBOUND' ? ('user' as const) : ('assistant' as const), content: m.text! }));
+    .map((m) => ({ m, content: asText(m, m.type === 'IMAGE' ? ((m.metadata ?? {}) as { photoText?: string }).photoText : undefined) }))
+    .filter((x) => x.content)
+    .map(({ m, content }) => ({ role: m.direction === 'INBOUND' ? ('user' as const) : ('assistant' as const), content: content! }));
 
   const catalog = config.catalogUrl.trim()
     ? { url: config.catalogUrl.trim(), productUrl: config.catalogProductUrl.trim() || null, photoUrl: config.catalogPhotos ? config.catalogPhotoUrl.trim() || null : null }
@@ -182,7 +201,7 @@ export async function generateAiReply({ companyId, conversationId, inboundMessag
     orderBy: { createdAt: 'desc' },
     select: { id: true, lead: true },
   });
-  const result = await answerQuestion({ companyId, company, config, question, history, catalog, orders, funnel, lead: openDeal?.lead });
+  const result = await answerQuestion({ companyId, company, config, question, history, catalog, orders, funnel, lead: openDeal?.lead, photo: seen.size > 0 });
   // Что клиент сказал для заявки — в сделку сразу: даже если ответит
   // следующая задача, она продолжит с этого места.
   if (openDeal && result.lead && leadStarted(result.lead) && JSON.stringify(result.lead) !== JSON.stringify(openDeal.lead ?? null)) {
@@ -542,6 +561,47 @@ async function sendOffHoursNotice(db: Db, conversation: { id: string }, text: st
  * metadata (transcribed: false), чтобы повтор задачи не тратил запросы
  * впустую, — и ассистент передаёт диалог менеджеру.
  */
+/**
+ * Посмотреть фото клиента: скачать из WhatsApp и описать товар. Описание
+ * хранится в сообщении (photoText) — второй раз за то же фото не платим,
+ * и менеджер видит, что бот разглядел. Не вышло — null: фото уйдёт менеджеру.
+ */
+async function seePhoto(
+  db: Db,
+  messageId: string,
+  mediaId: string,
+  encryptedToken: string | undefined,
+  bill: { companyId: string; conversationId: string; choice: AIChoice },
+): Promise<string | null> {
+  let accessToken: string | null = null;
+  try {
+    accessToken = encryptedToken ? decryptSecret(encryptedToken) : null;
+  } catch {
+    accessToken = null;
+  }
+  try {
+    const media = await getProvider().downloadMedia({ mediaId, accessToken });
+    const result = await describePhoto(media.data, media.mimeType, bill.choice);
+    await recordUsage(bill.companyId, 'photo', {
+      provider: billingProvider(bill.choice),
+      model: bill.choice.model,
+      inputTokens: result.inputTokens,
+      outputTokens: result.outputTokens,
+    }, bill.conversationId);
+    const text = result.text.replace(/\s+/g, ' ').trim().slice(0, 500);
+    const message = await db.message.findFirst({ where: { id: messageId }, select: { metadata: true } });
+    await db.message.updateMany({
+      where: { id: messageId },
+      data: { metadata: { ...((message?.metadata ?? {}) as object), photoText: text } },
+    });
+    console.log(`[photo] ${messageId}: ${text ? `разглядел — ${text.slice(0, 80)}` : 'товара не видно'}`);
+    return text || null;
+  } catch (error) {
+    console.error(`[photo] ${messageId}: не разглядел —`, (error as Error).message.slice(0, 300));
+    return null;
+  }
+}
+
 async function transcribeVoice(
   db: Db,
   messageId: string,

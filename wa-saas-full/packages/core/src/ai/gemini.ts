@@ -1,4 +1,4 @@
-import { MAX_AUDIO_BYTES, TRANSCRIBE_PROMPT, type AIProvider, type GenerateOptions, type GenerateResult } from './provider.js';
+import { MAX_AUDIO_BYTES, MAX_IMAGE_BYTES, PHOTO_PROMPT, TRANSCRIBE_PROMPT, type AIProvider, type GenerateOptions, type GenerateResult } from './provider.js';
 
 /** Переопределяется через GEMINI_BASE_URL — для прокси или тестового стенда. */
 const BASE = (process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/$/, '');
@@ -54,6 +54,36 @@ export class GeminiProvider implements AIProvider {
       .map((p) => p.text ?? '')
       .join('')
       .trim();
+  }
+
+  /** Gemini смотрит на фото сам — отдельный сервис распознавания не нужен. */
+  async describeImage(image: Buffer, mimeType: string): Promise<GenerateResult> {
+    if (!this.apiKey) throw new Error('GEMINI_API_KEY не задан');
+    if (image.length > MAX_IMAGE_BYTES) throw new Error('Фото слишком большое');
+    const response = await fetch(`${BASE}/models/${this.model}:generateContent`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': this.apiKey },
+      body: JSON.stringify({
+        contents: [{
+          role: 'user',
+          parts: [
+            { inline_data: { mime_type: mimeType.split(';')[0]!.trim() || 'image/jpeg', data: image.toString('base64') } },
+            { text: PHOTO_PROMPT },
+          ],
+        }],
+        generationConfig: { temperature: 0, maxOutputTokens: 2048 },
+      }),
+    });
+    if (!response.ok) throw new Error(`Gemini (фото) вернул ${response.status}: ${(await response.text()).slice(0, 300)}`);
+    const data = (await response.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
+      usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number };
+    };
+    return {
+      text: (data.candidates?.[0]?.content?.parts ?? []).filter((p) => !p.thought).map((p) => p.text ?? '').join('').trim(),
+      inputTokens: data.usageMetadata?.promptTokenCount ?? 0,
+      outputTokens: (data.usageMetadata?.candidatesTokenCount ?? 0) + (data.usageMetadata?.thoughtsTokenCount ?? 0),
+    };
   }
 
   async generate(options: GenerateOptions): Promise<GenerateResult> {

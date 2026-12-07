@@ -68,7 +68,7 @@ describe('ИИ и этапы: ответ модели', () => {
     expect(stagePrompt(opts, 'Новый')).toMatch(/3 — Думает — клиент получил цену/);
   });
   it('запрос к модели', async () => {
-    const ai = { name: 'fake', generate: async () => ({ text: '{"stage": 3, "reason": "подумает"}', inputTokens: 300, outputTokens: 20 }), embed: async () => [], transcribe: async () => '' };
+    const ai = { name: 'fake', generate: async () => ({ text: '{"stage": 3, "reason": "подумает"}', inputTokens: 300, outputTokens: 20 }), embed: async () => [], transcribe: async () => '', describeImage: async () => ({ text: '', inputTokens: 0, outputTokens: 0 }) };
     const r = await classifyStage(ai, opts, 'Новый', 'Клиент: подумаю');
     expect(r.verdict.stageId).toBe('s5');
     expect(r.usage.inputTokens).toBe(300);

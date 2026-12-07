@@ -767,3 +767,5 @@ video.msg-media{max-height:360px}
 .onotify-chips .chip{cursor:pointer;border:1px solid var(--line-2);background:var(--surface);font:inherit;font-size:12px}
 .onotify-chips .chip:hover{border-color:var(--pine)}
 @media (max-width:760px){.onotify-texts{grid-template-columns:minmax(0,1fr)}}
+
+.msg-seen{display:block;margin-top:5px;max-width:320px;font-style:italic;line-height:1.4}

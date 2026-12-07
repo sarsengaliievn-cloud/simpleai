@@ -176,6 +176,8 @@ export async function answerQuestion(params: {
   funnel?: string | null;
   /** Заявка, собранная раньше (Deal.lead). */
   lead?: unknown;
+  /** В вопросе есть описание фото клиента — «[Фото клиента: …]». */
+  photo?: boolean;
 }): Promise<AnswerResult> {
   const choice = resolveAI(params.config);
   const ai = getAIFor(choice);
@@ -413,6 +415,8 @@ export async function answerQuestion(params: {
           leadAsk ? `\n\n${leadAsk}` : ''
         }${
           collecting && noBasis ? `\n\n${NO_FACTS_NOTE}` : ''
+        }${
+          params.photo ? `\n\n${PHOTO_NOTE}` : ''
         }`,
       },
     ]),
@@ -450,7 +454,7 @@ export async function answerQuestion(params: {
     if (needsHuman || invented || !answer) {
       const unknown = needsHuman || invented;
       const lang = clientLang(params.question.split('\n').at(-1) ?? params.question, u?.lang) ?? 'ru';
-      answer = leadFallback(lang, leadMissing(lead), unknown);
+      answer = leadFallback(lang, leadMissing(lead), unknown, params.photo);
       if (unknown) leadOut = addQuestion(lead, params.question);
     }
     needsHuman = false;
@@ -531,6 +535,16 @@ const ASK: Record<'ru' | 'kk', Record<OrderField, string>> = {
 
 const NO_FACTS_NOTE = '(В базе знаний и на складе нет данных по этому сообщению. Если клиент спрашивает факт — цену, наличие, сроки, условия, — не выдумывай: скажи, что это уточнит менеджер, и верни needs_human = true. Если это не вопрос, а ответ клиента на твой вопрос — просто продолжи заявку.)';
 
+/**
+ * Фото клиента: модель видит не картинку, а её описание. Похожие со склада —
+ * как «похожие», не как «та самая»; артикул на фото — точное совпадение.
+ */
+const PHOTO_NOTE = '(Клиент прислал фото товара. Ты видишь не фото, а его описание в квадратных скобках «[Фото клиента: …]». ' +
+  'Если на фото виден артикул или название и такая модель есть на складе — это она, назови цену. ' +
+  'Иначе найди по описанию похожие модели на складе и назови их как «похожие» с ценой и ссылкой — не утверждай, что это точно та же модель. ' +
+  'Похожих нет — не выдумывай: скажи, что модель и цену уточнит менеджер, и верни needs_human = true. ' +
+  'Не пересказывай клиенту описание фото.)';
+
 /** Цена в ответе: «38 900 ₸», «28900 тг». */
 const PRICE_RE = /\d[\d\s\u00a0\u202f]{1,}\s*(₸|тг|тенге|теңге)/i;
 
@@ -538,14 +552,18 @@ const PRICE_RE = /\d[\d\s\u00a0\u202f]{1,}\s*(₸|тг|тенге|теңге)/i;
  * Ответ без модели, когда собираем заявку: на неизвестный вопрос — честно
  * «уточнит менеджер», и следующий пункт заявки (не больше двух).
  */
-export function leadFallback(lang: 'ru' | 'kk', missing: OrderField[], unknown: boolean) {
+export function leadFallback(lang: 'ru' | 'kk', missing: OrderField[], unknown: boolean, photo = false) {
   const parts = missing.slice(0, 2).map((f) => ASK[lang][f]);
   const list = parts.join(lang === 'kk' ? ' және ' : ' и ');
   if (lang === 'kk') {
-    const head = unknown ? 'Бұл сұрақ бойынша менеджер нақты жауап береді.' : 'Жақсы!';
+    const head = unknown
+      ? photo ? 'Фотоны көрдім! Бұл модельді және бағасын менеджер нақтылап береді.' : 'Бұл сұрақ бойынша менеджер нақты жауап береді.'
+      : 'Жақсы!';
     return list ? `${head} Ал әзірге айтыңызшы: ${list}?` : head;
   }
-  const head = unknown ? 'По этому вопросу точно подскажет менеджер.' : 'Хорошо!';
+  const head = unknown
+    ? photo ? 'Фото получили! Эту модель и цену уточнит менеджер.' : 'По этому вопросу точно подскажет менеджер.'
+    : 'Хорошо!';
   return list ? `${head} А пока подскажите, пожалуйста: ${list}?` : head;
 }
 

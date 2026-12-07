@@ -1,4 +1,4 @@
-import { MAX_AUDIO_BYTES, TRANSCRIBE_PROMPT, type AIProvider, type GenerateOptions, type GenerateResult } from './provider.js';
+import { MAX_AUDIO_BYTES, MAX_IMAGE_BYTES, PHOTO_PROMPT, TRANSCRIBE_PROMPT, type AIProvider, type GenerateOptions, type GenerateResult } from './provider.js';
 
 /** Переопределяется через OPENAI_BASE_URL — для прокси или тестового стенда. */
 export function openaiBase() {
@@ -140,5 +140,29 @@ export class OpenAIProvider implements AIProvider {
 
   transcribe(audio: Buffer, mimeType: string): Promise<string> {
     return openaiTranscribe(this.apiKey, audio, mimeType);
+  }
+
+  async describeImage(image: Buffer, mimeType: string): Promise<GenerateResult> {
+    if (!this.apiKey) throw new Error('OPENAI_API_KEY не задан');
+    if (image.length > MAX_IMAGE_BYTES) throw new Error('Фото слишком большое');
+    const response = await fetch(`${openaiBase()}/responses`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${this.apiKey}` },
+      body: JSON.stringify({
+        model: this.model,
+        input: [{
+          role: 'user',
+          content: [
+            { type: 'input_image', image_url: `data:${mimeType.split(';')[0]!.trim() || 'image/jpeg'};base64,${image.toString('base64')}` },
+            { type: 'input_text', text: PHOTO_PROMPT },
+          ],
+        }],
+        max_output_tokens: 4096,
+        store: false,
+      }),
+    });
+    if (!response.ok) throw new Error(`OpenAI (фото) вернул ${response.status}: ${(await response.text()).slice(0, 300)}`);
+    const data = (await response.json()) as ResponsesPayload;
+    return { text: responsesText(data).trim(), inputTokens: data.usage?.input_tokens ?? 0, outputTokens: data.usage?.output_tokens ?? 0 };
   }
 }

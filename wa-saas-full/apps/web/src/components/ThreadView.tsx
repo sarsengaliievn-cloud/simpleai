@@ -24,6 +24,8 @@ type Message = {
   fromPhone?: boolean;
   /** Вложение, которое можно показать: файл отдаёт /api/media/{id}. */
   media?: { fileName: string | null; mime: string | null } | null;
+  /** Что бот разглядел на фото клиента — по этому он искал похожие модели. */
+  seen?: string;
 };
 
 /** Фото, видео, голосовое или файл прямо в переписке. */
@@ -302,6 +304,7 @@ export function ThreadView({
               {m.type !== 'TEXT' && m.type !== 'AUDIO' && m.type !== 'TEMPLATE' && <Attachment m={m} />}
               {m.type === 'AUDIO' && m.media && <Attachment m={m} />}
               {m.text && <span className="msg-text" style={{ marginTop: m.type !== 'TEXT' && m.type !== 'TEMPLATE' ? 4 : 0 }}>{m.text}</span>}
+              {m.seen && <span className="tiny muted msg-seen">🤖 Бот разглядел: {m.seen}</span>}
               <span className="msg-t" suppressHydrationWarning>
                 {clockWithDay(m.createdAt)}
                 {AUTHOR[m.authorType] ? ` · ${AUTHOR[m.authorType]}${m.fromPhone ? ' с телефона' : ''}` : ''}

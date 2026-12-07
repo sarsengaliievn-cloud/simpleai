@@ -4,7 +4,7 @@ export { GeminiProvider } from './gemini.js';
 export { getAI, getAIFor, resolveAI, serverDefault, defaultModelFor, embedFamily, aiLabel, billingProvider } from './factory.js';
 export type { AIChoice } from './factory.js';
 export { OpenAIProvider, responsesText } from './openai.js';
-export { transcribeAudio } from './transcribe.js';
+export { transcribeAudio, describePhoto } from './transcribe.js';
 export { chunkText, estimateTokens } from './chunk.js';
 export { buildSystemPrompt, roleLine } from './prompt.js';
 export type { AIConfigLike } from './prompt.js';

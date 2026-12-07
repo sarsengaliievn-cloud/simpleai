@@ -32,6 +32,7 @@ export async function loadThread(db: TenantClient, where: { id: string; assignee
       errorCode: m.errorCode,
       createdAt: m.createdAt,
       fromPhone: (m.metadata as { source?: string } | null)?.source === 'phone',
+      seen: (m.metadata as { photoText?: string } | null)?.photoText || undefined,
       media: (m.metadata as { mediaId?: string } | null)?.mediaId
         ? { fileName: (m.metadata as { fileName?: string }).fileName ?? null, mime: m.mediaMimeType }
         : null,
