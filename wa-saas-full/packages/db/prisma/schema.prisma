@@ -139,6 +139,7 @@ model Company {
   topupRequests      TopupRequest[]
   quickReplies       QuickReply[]
   shopOrders         ShopOrder[]
+  shopSales          ShopSale[]
 
   @@map("companies")
 }
@@ -261,6 +262,7 @@ model Customer {
   conversations Conversation[]
   deals         Deal[]
   shopOrders    ShopOrder[]
+  shopSales     ShopSale[]
 
   @@unique([companyId, waId])
   @@index([companyId, lastContactAt])
@@ -831,4 +833,37 @@ model ShopOrder {
   @@index([companyId, phoneKey])
   @@index([companyId, customerId, orderedAt])
   @@map("shop_orders")
+}
+
+/// Продажа на кассе магазина (склад, channel=offline) с телефоном покупателя.
+/// По телефону находим клиента из WhatsApp: «написал — пришёл — купил».
+model ShopSale {
+  id          String    @id @default(uuid()) @db.Uuid
+  companyId   String    @db.Uuid
+  /// id продажи в складе
+  externalId  String
+  receipt     String?
+  phone       String
+  phoneKey    String
+  clientName  String?
+  customerId  String?   @db.Uuid
+  dealId      String?   @db.Uuid
+  /// completed | returned
+  status      String    @default("completed")
+  /// [{ name, size, qty, sum }]
+  items       Json
+  total       Int       @default(0)
+  storeName   String?
+  sellerName  String?
+  soldAt      DateTime
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  company  Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  customer Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+
+  @@unique([companyId, externalId])
+  @@index([companyId, soldAt])
+  @@index([companyId, customerId, soldAt])
+  @@map("shop_sales")
 }

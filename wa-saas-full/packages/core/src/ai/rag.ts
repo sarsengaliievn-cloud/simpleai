@@ -338,7 +338,11 @@ export async function answerQuestion(params: {
   }
   // По словам: фрагмент, где есть всё, что написал клиент, — главный
   // кандидат, даже если «по смыслу» он набрал всего 0,5.
-  const wordSets = [...new Map(texts.map((t) => [t, contentWords(t)])).values()].filter((w) => w.length > 0);
+  // Фото: описание картинки («чёрные ботинки, мех») размывает совпадение —
+  // по словам ищем подпись клиента и «фото клиента»: так находится документ
+  // «Клиент прислал фото» с готовым ответом владельца.
+  const wordTexts = params.photo ? [...texts, params.question.replace(/\[Фото клиента:[^\]]*\]/g, ' фото клиента ')] : texts;
+  const wordSets = [...new Map(wordTexts.map((t) => [t, contentWords(t)])).values()].filter((w) => w.length > 0);
   const stems = [...new Set(wordSets.flat().map(stem))];
   // Сбой поиска по словам не должен ронять ответ: остаётся поиск по смыслу.
   const byWords = await searchChunksByWords(params.companyId, stems).catch((e) => {

@@ -76,7 +76,7 @@ export default async function ConversationsPage({ searchParams }: Props) {
   const quickReplies = active ? await db.quickReply.findMany({ orderBy: { position: 'asc' }, select: { id: true, title: true, text: true } }) : [];
   const templates = active && !active.conversation.windowOpen ? await approvedTemplates(db, active.accountId) : [];
 
-  const [stages, deal, members, shopOrders] = active
+  const [stages, deal, members, shopOrders, shopSales] = active
     ? await Promise.all([
         loadStages(db),
         loadDeal(db, { customerId: active.customerId }),
@@ -86,8 +86,13 @@ export default async function ConversationsPage({ searchParams }: Props) {
           where: { customerId: active.customerId }, orderBy: { orderedAt: 'desc' }, take: 5,
           select: { id: true, number: true, status: true, total: true, items: true, carrier: true, track: true, trackUrl: true, sellerName: true, orderedAt: true },
         }),
+        // Покупки на кассе магазина — по телефону, который вписал продавец
+        db.shopSale.findMany({
+          where: { customerId: active.customerId }, orderBy: { soldAt: 'desc' }, take: 5,
+          select: { id: true, receipt: true, status: true, total: true, items: true, storeName: true, sellerName: true, soldAt: true },
+        }),
       ])
-    : [[], null, null, []];
+    : [[], null, null, [], []];
 
   return (
     <Shell
@@ -153,7 +158,13 @@ export default async function ConversationsPage({ searchParams }: Props) {
               <StartDeal conversationId={active.conversation.id} />
             )}
             {deal && <LeadCard lines={deal.lead} />}
-            <ShopOrdersCard orders={shopOrders} />
+            <ShopOrdersCard orders={[
+              ...shopOrders,
+              ...shopSales.map((s) => ({
+                id: s.id, number: s.receipt, status: s.status === 'returned' ? 'returned' : 'store', total: s.total, items: s.items,
+                carrier: null, track: null, trackUrl: null, sellerName: s.sellerName, orderedAt: s.soldAt, store: s.storeName,
+              })),
+            ].sort((a, b) => b.orderedAt.getTime() - a.orderedAt.getTime()).slice(0, 6)} />
           </aside>
         )}
       </div>

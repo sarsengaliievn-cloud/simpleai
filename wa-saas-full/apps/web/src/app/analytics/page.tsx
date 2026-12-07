@@ -1,10 +1,11 @@
 import Link from 'next/link';
-import { funnel, isStale, sourceLabel, resolvePeriod, type StageKind } from '@wa/core';
+import { funnel, isStale, sourceLabel, resolvePeriod, whatsappSales, type StageKind } from '@wa/core';
 import { requireCompany } from '@/lib/session';
 import { Shell } from '@/components/Shell';
 import { DayBars } from '@/components/DayBars';
 import { money } from '@/lib/format';
 import { loadDayTable } from '@/lib/day-analytics';
+import { WhatsappSales } from '@/components/WhatsappSales';
 
 export const dynamic = 'force-dynamic';
 
@@ -144,6 +145,8 @@ export default async function AnalyticsPage({ searchParams }: Props) {
 
   // По дням. Склад подключён — заказы и выручка оттуда, и сверху тоже.
   const day = await loadDayTable(ctx, period);
+  // Склад подключён — кто из написавших в WhatsApp купил: интернет-заказ или пришёл в магазин.
+  const waSales = company.orderHookHash && !seesOnlyOwn ? await whatsappSales(db, from, to) : null;
   const sales = day.fromSklad
     ? { ordered: day.total.orders, won: day.total.completed, revenue: day.total.revenue, conversion: day.total.conversion ?? 0, avg: day.total.averageCheck ?? 0 }
     : { ordered: f.ordered, won: f.won, revenue: f.revenue, conversion: f.conversion, avg: f.averageCheck };
@@ -214,6 +217,8 @@ export default async function AnalyticsPage({ searchParams }: Props) {
             <div className="kpi-d muted">от первого сообщения, медиана</div>
           </div>
         </div>
+
+        {waSales && <WhatsappSales r={waSales} leads={f.created} tz={tz} />}
 
         <section className="card" style={{ overflowX: 'auto', marginBottom: 18 }}>
           <div className="card-p spread" style={{ paddingBottom: 0, alignItems: 'flex-start', gap: 12 }}>

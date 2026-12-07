@@ -769,3 +769,11 @@ video.msg-media{max-height:360px}
 @media (max-width:760px){.onotify-texts{grid-template-columns:minmax(0,1fr)}}
 
 .msg-seen{display:block;margin-top:5px;max-width:320px;font-style:italic;line-height:1.4}
+
+/* ===== Из WhatsApp — в покупку ===== */
+.wa-kpis{margin-bottom:14px}
+.wa-grid{display:grid;grid-template-columns:minmax(220px,1fr) minmax(0,2.4fr);gap:18px;align-items:start}
+.wa-grid table{width:100%}
+.nowrap{white-space:nowrap}
+.wa-grid .num{white-space:nowrap}
+@media (max-width:860px){.wa-grid{grid-template-columns:minmax(0,1fr)}.wa-kpis{grid-template-columns:repeat(2,1fr)}.wa-where-d{display:none}}

@@ -4,9 +4,11 @@ import { money } from '@/lib/format';
 export type ShopOrderView = {
   id: string; number: string | null; status: string; total: number; items: unknown;
   carrier: string | null; track: string | null; trackUrl: string | null; sellerName: string | null; orderedAt: Date;
+  /** Покупка на кассе магазина (status 'store'): какой магазин. */
+  store?: string | null;
 };
 
-const DONE = new Set(['completed']);
+const DONE = new Set(['completed', 'store']);
 const BAD = new Set(['cancelled', 'returned']);
 
 /**
@@ -17,15 +19,15 @@ export function ShopOrdersCard({ orders }: { orders: ShopOrderView[] }) {
   if (!orders.length) return null;
   return (
     <div className="deal-sec" style={{ marginTop: 16 }}>
-      <div className="deal-sec-t">Заказы в складе</div>
+      <div className="deal-sec-t">Заказы и покупки</div>
       <div style={{ display: 'grid', gap: 10 }}>
         {orders.map((o) => {
           const items = Array.isArray(o.items) ? (o.items as { name: string; size: string; qty: number }[]) : [];
-          const status = SHOP_STATUS_NAME[o.status as ShopStatus] ?? o.status;
+          const status = o.status === 'store' ? `Купил в магазине${o.store ? ` · ${o.store}` : ''}` : SHOP_STATUS_NAME[o.status as ShopStatus] ?? o.status;
           return (
             <div key={o.id} className="deal-order" style={BAD.has(o.status) ? { background: 'var(--red-soft)', borderColor: 'transparent' } : undefined}>
               <div className="row" style={{ justifyContent: 'space-between', gap: 8 }}>
-                <b className="small">{o.number ? `№${o.number}` : 'Заказ'} · {o.orderedAt.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short', timeZone: 'Asia/Almaty' })}</b>
+                <b className="small">{o.number ? (o.status === 'store' ? o.number : `№${o.number}`) : o.status === 'store' ? 'Чек' : 'Заказ'} · {o.orderedAt.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short', timeZone: 'Asia/Almaty' })}</b>
                 <span className="deal-amount" style={{ fontSize: 15 }}>{money(o.total)}</span>
               </div>
               <div className="tiny" style={{ marginTop: 4, color: DONE.has(o.status) ? 'var(--pine-600)' : BAD.has(o.status) ? 'var(--red)' : undefined, fontWeight: 600 }}>
