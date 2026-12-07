@@ -30,7 +30,7 @@ vi.mock('@wa/db', () => ({
   ],
 }));
 
-import { answerQuestion, HUMAN_Q, leadFallback } from './rag.js';
+import { answerQuestion, HUMAN_Q, leadFallback, paymentMethods } from './rag.js';
 
 const config = { role: '', goals: [], tone: 'дружелюбный', languages: ['ru', 'kk'], forbidden: '', extraRules: '', advancedMode: false, advancedPrompt: '', confidenceThreshold: 70 };
 const ask = (question: string, lead?: unknown, history: any[] = []) =>
@@ -157,6 +157,21 @@ describe('язык приветствия', () => {
     expect(guessLang('салем калайсыз')).toBe('kk');
     expect(guessLang('Здравствуйте')).toBe('ru');
     expect(guessLang('Добрый вечер')).toBe('ru');
+  });
+});
+
+describe('оплата из базы знаний', () => {
+  it('берём строки об оплате из фрагмента базы', async () => {
+    const p = await paymentMethods('c');
+    expect(p).toMatch(/Kaspi/);
+    expect(p).toMatch(/рассрочк/i);
+    expect(p).not.toMatch(/38 900/);
+  });
+  it('спрашиваем оплату — в подсказке модели только способы из базы', async () => {
+    fake.understand = { query: 'Меня зовут Дана, адрес Абая 1', intent: 'other', name: 'Дана', address: 'Абая 1' };
+    fake.reply = { answer: 'Рахмет! Қалай төлейсіз?', confidence: 95, needs_human: false };
+    await ask('Дана, Абая 1', { want: 'етік', size: '38', city: 'Алматы', delivery: 'курьер' });
+    expect(lastPrompt()).toMatch(/Способы оплаты называй только эти, из базы знаний: «[^»]*Kaspi/);
   });
 });
 

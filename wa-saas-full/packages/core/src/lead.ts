@@ -65,8 +65,36 @@ export function mergeLead(base: Lead, add: Partial<Lead>): Lead {
   return out;
 }
 
+/** Доставка в любом виде — значит, не самовывоз, даже если рядом слово «магазин». */
+const DELIVERY = /доставк|курьер|почт|cdek|сдек|жеткіз|жеткиз|такси|автобус|отправ|жібер/i;
 export const isPickup = (delivery: string) =>
-  /самовывоз|заберу|сам(а)? (заберу|приду|приеду)|в магазин|из магазин|дүкен|өзім|барып алам|келіп алам|приду|приеду/i.test(delivery);
+  !DELIVERY.test(delivery) &&
+  /самовывоз|заберу|сам(а)? (заберу|приду|приеду)|в магазин|из магазин|дүкен|магазин|өзім|барып ал|келіп ал|барам|барамын|келем|келемін|приду|приеду/i.test(delivery);
+
+/** Магазины по городам (со склада) и способы оплаты (из базы знаний). */
+export type LeadContext = {
+  cities?: Array<{ city: string; key: string; shops: string[] }>;
+  /** Фрагмент базы знаний о способах оплаты. */
+  payments?: string;
+  /** Ключ города: «Алматыда» → «алмат» (из каталога). */
+  cityKey?: (city: string) => string;
+};
+
+const localShops = (lead: Lead, ctx?: LeadContext) =>
+  lead.city && ctx?.cities?.length && ctx.cityKey ? ctx.cities.find((c) => c.key === ctx.cityKey!(lead.city)) ?? null : undefined;
+
+/**
+ * Что следует из города. В городе нет магазина — забрать негде: сразу
+ * доставка, вопрос «доставка или магазин?» не задаём. Один магазин в городе
+ * и клиент придёт сам — «какой магазин?» тоже не спрашиваем.
+ */
+export function applyShops(lead: Lead, ctx?: LeadContext): Lead {
+  const local = localShops(lead, ctx);
+  if (local === undefined) return lead;
+  if (local === null) return lead.delivery ? lead : { ...lead, delivery: 'доставка (в городе нет магазина)' };
+  if (isPickup(lead.delivery) && !lead.address && local.shops.length === 1) return { ...lead, address: local.shops[0]! };
+  return lead;
+}
 
 /** Чего не хватает, по порядку. Адрес — для доставки; для самовывоза — в какой магазин. */
 export function leadMissing(lead: Lead): LeadField[] {
@@ -88,7 +116,16 @@ const LABEL: Record<LeadField, string> = {
   payment: 'как удобнее оплатить',
 };
 
-const fieldLabel = (f: LeadField, lead: Lead) => (f === 'address' && isPickup(lead.delivery) ? 'в какой магазин придёт' : LABEL[f]);
+function fieldLabel(f: LeadField, lead: Lead, ctx?: LeadContext) {
+  const local = localShops(lead, ctx);
+  if (f === 'address' && isPickup(lead.delivery)) {
+    return local?.shops.length ? `в какой магазин придёт: ${local.shops.join(' или ')}` : 'в какой магазин придёт';
+  }
+  if (f === 'delivery' && local?.shops.length) {
+    return `доставка или заберёт сам в магазине (${local.city}: ${local.shops.join('; ')})`;
+  }
+  return LABEL[f];
+}
 
 /** Строки заявки — для менеджера и для карточки клиента. */
 export function leadLines(lead: Lead): string[] {
@@ -109,16 +146,28 @@ export function leadLines(lead: Lead): string[] {
  * Подсказка модели: что уже известно и что спросить сейчас. Сначала ответ на
  * вопрос клиента, потом 1–2 следующих пункта — не анкета разом.
  */
-export function leadNote(lead: Lead) {
+export function leadNote(lead: Lead, ctx?: LeadContext) {
   const missing = leadMissing(lead);
   if (!missing.length) return '';
   const known = leadLines(lead);
-  const ask = missing.slice(0, 2).map((f) => fieldLabel(f, lead));
+  const asks = missing.slice(0, 2);
+  const ask = asks.map((f) => fieldLabel(f, lead, ctx));
+  const local = localShops(lead, ctx);
+  const shops = ctx?.cities?.length
+    ? `Магазины есть только в городах: ${ctx.cities.map((c) => `${c.city} (${c.shops.join('; ')})`).join(', ')}. Забрать самому можно только там, в других городах — только доставка.`
+    : '';
   return [
-    '(Подготовка продажи. Сначала коротко и по сути ответь на вопрос клиента — 1–2 предложения, без лишнего. Если клиент просто ответил на твой вопрос (назвал имя, размер, город) — коротко поблагодари; это не повод звать менеджера.',
+    '(Подготовка продажи. Сначала коротко и по сути ответь на вопрос клиента — 1–2 предложения, без лишнего. Если клиент описал, что ищет, или спросил «бар ма» — сначала покажи 2–3 подходящие модели со склада с ценой и ссылкой (склада нет — ссылку на каталог), потом вопросы. Если клиент просто ответил на твой вопрос (назвал имя, размер, город) — коротко поблагодари; это не повод звать менеджера.',
     known.length ? `Уже известно — не переспрашивай: ${known.join('; ')}.` : '',
     `Затем спроси, чего не хватает для заказа: ${ask.join(' и ')}. Не больше этих пунктов, без анкеты и без предложения брони.`,
-    missing[0] === 'payment' ? 'Способы оплаты назови из базы знаний.' : '',
+    'Если клиент уже ответил на какой-то из этих вопросов раньше в переписке — не спрашивай снова, переходи к следующему.',
+    shops,
+    local === null ? `В городе клиента (${lead.city}) магазина нет — не предлагай забрать в магазине.` : '',
+    asks.includes('payment')
+      ? ctx?.payments
+        ? `Способы оплаты называй только эти, из базы знаний: «${ctx.payments}». Никаких других (наличные и т.п.) не предлагай.`
+        : 'Способов оплаты в базе знаний нет — не перечисляй варианты, просто спроси, как клиенту удобнее оплатить.'
+      : '',
     ')',
   ].filter(Boolean).join(' ');
 }

@@ -233,6 +233,60 @@ const KINDS: Array<[RegExp, string[]]> = [
   [/сандал|босонож|шлеп|тапоч|сланц/i, ['сандал', 'босонож', 'шлеп', 'тапоч', 'сланц']],
 ];
 
+/**
+ * Цвет словами клиента → основы, которые ищем в цвете модели. Казахские
+ * названия — в русские: в складе цвета записаны по-русски. «Ақ беж» — два
+ * цвета, подходит любой.
+ */
+const COLORS: Array<[RegExp, string]> = [
+  [/^(ақ|ак|бел|white)/, 'бел'],
+  [/^(қара|кара|черн|чёрн|black)/, 'черн'],
+  [/^(беж|beige)/, 'беж'],
+  [/^(қоңыр|коныр|корич|brown|шокол)/, 'корич'],
+  [/^(сұр|сур|сер(ый|ая|ое|ые)|grey|gray)/, 'сер'],
+  [/^(қызыл|кызыл|красн|red)/, 'красн'],
+  [/^(көк|кок|син|blue)/, 'син'],
+  [/^(голуб|ашық көк)/, 'голуб'],
+  [/^(жасыл|зел|green)/, 'зел'],
+  [/^(сары|желт|yellow)/, 'желт'],
+  [/^(қызғылт|кызгылт|роз|pink)/, 'роз'],
+  [/^(күлгін|фиол|сирен|purple)/, 'фиол'],
+  [/^(бордо|бордов|шие)/, 'бордо'],
+  [/^(сүт|молоч|айвори|крем)/, 'молоч'],
+  [/^(алтын|золот|gold)/, 'золот'],
+  [/^(күміс|серебр|silver)/, 'серебр'],
+  [/^(хаки|khaki)/, 'хаки'],
+];
+const COLOR_NOISE = new Set(['түсті', 'түстері', 'түсі', 'түс', 'цвет', 'цвета', 'цвете', 'или', 'не', 'және', 'мен', 'и', 'с', 'немесе', 'тус', 'тусти']);
+
+export function colorStems(color: string) {
+  const words = color.toLowerCase().replace(/ё/g, 'е').split(/[^\p{L}]+/u).filter((w) => w.length >= 2 && !COLOR_NOISE.has(w));
+  const stems = words.map((w) => COLORS.find(([re]) => re.test(w))?.[1] ?? w.slice(0, 4));
+  return [...new Set(stems)];
+}
+
+/** Ключ города: «Алматыда», «Алмата», «Almaty» → «алмат»; «Нур-Султан» → «астан». */
+export function cityKey(city: string) {
+  const c = city.toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}]/gu, '');
+  if (/^(нурсултан|nursultan|астан|astan|акмол|целин)/.test(c)) return 'астан';
+  if (/^(алмат|almat|алма-?ат)/.test(c)) return 'алмат';
+  if (/^(шымкент|shymkent|чимкент)/.test(c)) return 'шымке';
+  return c.slice(0, 5);
+}
+
+/** Магазины по городам (без складов): где можно забрать заказ. */
+export function shopCities(catalog: Catalog) {
+  const byCity = new Map<string, { city: string; key: string; shops: string[] }>();
+  for (const s of catalog.stores) {
+    if (s.warehouse || !s.city) continue;
+    const key = cityKey(s.city);
+    const entry = byCity.get(key) ?? { city: s.city, key, shops: [] };
+    entry.shops.push(s.address || s.name);
+    byCity.set(key, entry);
+  }
+  return [...byCity.values()];
+}
+
 /** Основы для поиска по типу: из словаря или первые буквы слов клиента. */
 export function kindStems(kind: string) {
   const k = kind.toLowerCase().replace(/ё/g, 'е');
@@ -260,6 +314,8 @@ export type CatalogMatch = {
   unseen?: number;
   /** Нужного типа («классические») под запрос нет — показаны похожие. */
   kindMissing?: string;
+  /** Нужного цвета под запрос нет — показаны другие цвета. */
+  colorMissing?: string;
 };
 
 /** Найти модель, о которой говорит клиент, или подобрать подходящие. */
@@ -323,16 +379,26 @@ export function searchCatalog(catalog: Catalog, q: CatalogQuery, productUrl?: st
   const stems = q.kind ? kindStems(q.kind) : [];
 
   const season = q.season ? SEASONS.find(([client]) => client.test(q.season!))?.[1] ?? null : null;
-  const color = q.color ? norm(q.color).slice(0, 4) : '';
+  const colors = q.color ? colorStems(q.color) : [];
   const gender = q.gender && GENDER_LABEL[q.gender] ? q.gender : null;
-  const fits = catalog.items.filter((i) => {
+  const fitsWith = (useColor: boolean) => catalog.items.filter((i) => {
     if (gender && i.gender && i.gender !== gender && i.gender !== 'uni') return false;
     if (season && !season.test(i.season)) return false;
-    if (color && !norm(i.color).includes(color)) return false;
+    if (useColor && colors.length && !colors.some((c) => norm(i.color).includes(c))) return false;
     if (q.maxPrice && i.price > q.maxPrice) return false;
     if (size && !i.sizes.some((s) => s.size === size && s.inStock)) return false;
     return i.sizes.some((s) => s.inStock);
   });
+  // Нужного цвета нет — покажем остальное и честно скажем, а не пустоту.
+  let fits = fitsWith(true);
+  let colorMissing: string | undefined;
+  if (colors.length && (fits.length === 0 || (stems.length && !fits.some((i) => matchesKind(i, stems))))) {
+    const other = fitsWith(false);
+    if (other.length && (!stems.length || other.some((i) => matchesKind(i, stems)))) {
+      fits = other;
+      colorMissing = q.color!.trim();
+    }
+  }
   // Тип («классические»): только подходящие. Таких нет — честно скажем и
   // покажем похожие по остальным признакам, а не пустоту.
   const ofKind = stems.length ? fits.filter((i) => matchesKind(i, stems)) : fits;
@@ -354,7 +420,10 @@ export function searchCatalog(catalog: Catalog, q: CatalogQuery, productUrl?: st
     [head[i], head[j]] = [head[j]!, head[i]!];
   }
   const chosen = [...head.filter((i) => !seen.has(i.id)), ...head.filter((i) => seen.has(i.id))].slice(0, 5);
-  return { mode: chosen.length ? 'pick' : 'none', items: chosen, size, total: picked.length, unseen: fresh.length, ...(kindMissing ? { kindMissing } : {}) };
+  return {
+    mode: chosen.length ? 'pick' : 'none', items: chosen, size, total: picked.length, unseen: fresh.length,
+    ...(kindMissing ? { kindMissing } : {}), ...(colorMissing ? { colorMissing } : {}),
+  };
 }
 
 /** Какие модели бот уже показывал: ссылки #p=… и ссылки на модель в его сообщениях. */
@@ -439,6 +508,7 @@ export function catalogBlock(catalog: Catalog, match: CatalogMatch, source: Cata
         : `КАТАЛОГ: модель, о которой спрашивает клиент (данные склада на сейчас). Ответь прямо по ней: есть ли она и в каких магазинах${match.size ? '' : '; размер клиент не назвал — перечисли размеры в наличии и спроси, какой нужен'}. Не отправляй клиента искать самому в каталоге.`
       : `КАТАЛОГ: модели в наличии под запрос клиента${match.size ? ` (размер ${match.size})` : ''} — предложи 2–3 из них со ссылками.` +
         (match.kindMissing ? ` Моделей «${match.kindMissing}» под этот запрос сейчас нет — честно скажи об этом и предложи эти похожие.` : '') +
+        (match.colorMissing ? ` Цвета «${match.colorMissing}» под этот запрос сейчас нет — скажи об этом и предложи эти модели других цветов.` : '') +
         (match.unseen === 0 ? ' Новых моделей под этот запрос больше нет — скажи об этом и предложи другой сезон, цвет или бюджет.' : '') +
         (!match.size ? ' Размер не назван — в конце спроси размер, чтобы подобрать точнее.' : '');
   const cats = match.mode === 'pick' ? catalogCategories(catalog) : [];

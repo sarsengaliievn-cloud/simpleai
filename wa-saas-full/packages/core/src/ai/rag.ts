@@ -1,13 +1,13 @@
 import { searchChunks, searchChunksByWords, type SearchHit } from '@wa/db';
 import { contentWords, blendScore, stem } from './lexical.js';
-import { toLead, mergeLead, leadFromUnderstanding, leadMissing, leadStarted, leadNote, leadLines, addQuestion, type Lead, type LeadField } from '../lead.js';
+import { toLead, mergeLead, leadFromUnderstanding, leadMissing, leadStarted, leadNote, leadLines, addQuestion, applyShops, type Lead, type LeadField, type LeadContext } from '../lead.js';
 import { getAIFor, resolveAI, type AIChoice } from './factory.js';
 import { estimateTokens } from './chunk.js';
 import { buildSystemPrompt, type AIConfigLike } from './prompt.js';
 import type { ChatMessage } from './provider.js';
 import { understandMessage, type Understanding } from './understand.js';
 import {
-  loadCatalog, searchCatalog, catalogBlock, storesLine, storesInfo, sizeAvailability, photoLink, productLink, shownProductIds,
+  loadCatalog, searchCatalog, catalogBlock, storesLine, storesInfo, sizeAvailability, photoLink, productLink, shownProductIds, shopCities, cityKey,
   type Catalog, type CatalogMatch, type CatalogSource,
 } from '../catalog.js';
 
@@ -298,7 +298,14 @@ export async function answerQuestion(params: {
   // сделке). Последний недостающий пункт пришёл в этом сообщении — заявка
   // готова, сразу менеджеру. Иначе бот отвечает и спрашивает следующий пункт.
   const stored = toLead(params.lead);
-  const lead = mergeLead(stored, leadFromUnderstanding(u));
+  // Где есть магазины — со склада: клиенту из Өскемена не предлагаем
+  // «заберёте в магазине», в Астане не спрашиваем «какой магазин».
+  let leadCtx: LeadContext | undefined;
+  if (params.catalog?.url && !managerOnly) {
+    const cat = catalog ?? await loadCatalog(params.catalog).catch(() => null);
+    if (cat) leadCtx = { cities: shopCities(cat), cityKey };
+  }
+  const lead = applyShops(mergeLead(stored, leadFromUnderstanding(u)), leadCtx);
   const leadChanged = JSON.stringify(lead) !== JSON.stringify(stored);
   const leadDone = leadChanged && leadStarted(lead) && leadMissing(lead).length === 0 && !managerOnly;
   const order = leadDone && u ? draftOrder(u, catalog, match, params.catalog ?? null, lead) : null;
@@ -358,7 +365,11 @@ export async function answerQuestion(params: {
   // Бот готовит продажу: отвечает и спрашивает следующий пункт заявки.
   // Не в разговоре о заказе, адресе магазина и возврате — там свой вопрос.
   const selling = !managerOnly && !ordersCtx && !storesCtx;
-  const leadAsk = selling ? leadNote(lead) : '';
+  // Спрашиваем оплату — варианты только из базы знаний, не «наличные или карта».
+  if (selling && leadMissing(lead).slice(0, 2).includes('payment')) {
+    leadCtx = { ...leadCtx, payments: await paymentMethods(params.companyId) };
+  }
+  const leadAsk = selling ? leadNote(lead, leadCtx) : '';
   // Заявка не собрана — менеджеру клиента не отдаём: на чего не знаем,
   // честно говорим «уточнит менеджер» и продолжаем спрашивать.
   const collecting = selling && !order && leadMissing(lead).length > 0;
@@ -544,6 +555,21 @@ const PHOTO_NOTE = '(Клиент прислал фото товара. Ты в�
   'Иначе найди по описанию похожие модели на складе и назови их как «похожие» с ценой и ссылкой — не утверждай, что это точно та же модель. ' +
   'Похожих нет — не выдумывай: скажи, что модель и цену уточнит менеджер, и верни needs_human = true. ' +
   'Не пересказывай клиенту описание фото.)';
+
+/**
+ * Способы оплаты из базы знаний: строки фрагмента, где говорится об оплате
+ * («Kaspi, Halyk, Kaspi Red, рассрочка на 12 месяцев»). Нет в базе — пусто.
+ */
+const PAY_LINE = /оплат|төле|kaspi|каспи|halyk|халык|рассроч|бөліп|нал(ичн|ом)|карт/i;
+export async function paymentMethods(companyId: string) {
+  const hits = await searchChunksByWords(companyId, ['оплат', 'kaspi', 'рассроч', 'төлем']).catch(() => []);
+  const best = hits
+    .map((h) => ({ h, n: (h.content.match(new RegExp(PAY_LINE.source, 'gi')) ?? []).length }))
+    .sort((a, b) => b.n - a.n)[0];
+  if (!best || best.n < 2) return '';
+  const lines = best.h.content.split(/\n+/).map((l) => l.trim()).filter((l) => PAY_LINE.test(l));
+  return lines.join(' ').replace(/\s+/g, ' ').slice(0, 400);
+}
 
 /** Цена в ответе: «38 900 ₸», «28900 тг». */
 const PRICE_RE = /\d[\d\s\u00a0\u202f]{1,}\s*(₸|тг|тенге|теңге)/i;
