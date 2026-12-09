@@ -85,7 +85,8 @@ describe('нет ответа в базе — не бросаем клиента
     fake.reply = { answer: 'Бұл сұрақты менеджер нақтылайды.', confidence: 40, needs_human: true };
     const r = await ask('Зейнеткерлерге жеңілдік бар ма?', { name: 'Дана' });
     expect(r.needsHuman).toBe(false);
-    expect(r.answer).toBe('Бұл сұрақ бойынша менеджер нақты жауап береді. Ал әзірге айтыңызшы: не іздеп жүрсіз және қандай размер киесіз?');
+    // Ответ модели живой — оставляем; вопрос — менеджеру в заявку.
+    expect(r.answer).toBe('Бұл сұрақты менеджер нақтылайды.');
     expect(r.lead?.questions).toBe('Зейнеткерлерге жеңілдік бар ма?');
     expect(r.lead?.name).toBe('Дана');
     expect(lastPrompt()).toMatch(/не выдумывай/);
@@ -94,7 +95,7 @@ describe('нет ответа в базе — не бросаем клиента
     fake.understand = { query: 'Сколько стоят детские?', intent: 'info', lang: 'ru' };
     fake.reply = { answer: 'Детские стоят 19 900 ₸. Как вас зовут?', confidence: 90, needs_human: false };
     const r = await ask('Сколько стоят детские?');
-    expect(r.answer).toMatch(/^По этому вопросу точно подскажет менеджер/);
+    expect(r.answer).toBe('Это уточню у менеджера и напишу вам. Подскажите, пожалуйста, что ищете?');
     expect(r.lead?.questions).toBe('Сколько стоят детские?');
   });
   it('клиент просто ответил «Айгерім» — бот благодарит и спрашивает дальше, без менеджера', async () => {
@@ -129,7 +130,7 @@ describe('фото клиента', () => {
     fake.reply = { answer: '', confidence: 20, needs_human: true };
     const r = await answerQuestion({ companyId: 'c', company: { name: 'SHOQAI' }, config, question: '[Фото клиента: черные ботинки]\nБағасы қанша?', photo: true });
     expect(r.needsHuman).toBe(false);
-    expect(r.answer).toBe('Фотоны көрдім! Бұл модельді және бағасын менеджер нақтылап береді. Ал әзірге айтыңызшы: қандай размер киесіз және қай қаладан боласыз?');
+    expect(r.answer).toBe('Фотоны көрдім! Бұл модельді және бағасын менеджерден нақтылап, жазамын. Қандай размер киесіз?');
     expect(r.lead?.questions).toMatch(/Бағасы қанша/);
   });
 });
@@ -177,6 +178,6 @@ describe('оплата из базы знаний', () => {
 
 describe('шаблон ответа', () => {
   it('по-русски, без «неизвестного» вопроса', () => {
-    expect(leadFallback('ru', ['size', 'city'], false)).toBe('Хорошо! А пока подскажите, пожалуйста: какой размер и из какого вы города?');
+    expect(leadFallback('ru', ['size', 'city'], false)).toBe('Спасибо! Подскажите, пожалуйста, какой размер и из какого вы города?');
   });
 });

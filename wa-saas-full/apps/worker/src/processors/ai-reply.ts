@@ -27,6 +27,7 @@ import {
   leadStarted,
   leadLines,
   partnerReply,
+  startComplaint,
   sendWhatsAppMedia,
   assertPublicUrl,
   type AnswerResult,
@@ -226,6 +227,21 @@ export async function generateAiReply({ companyId, conversationId, inboundMessag
     return;
   }
   const after = last.createdAt;
+
+  // ── Жалоба на купленное → Сенім ────────────
+  // ИИ понял, что клиент недоволен покупкой (даже без слов «брак»/«возврат»:
+  // «сапасы нашар», «аяқты жауратады»). Бот просит подробности и фото,
+  // диалог — менеджеру, склад ставит задачу «Обращение №…».
+  if (result.complaint) {
+    const lastIn = [...tail].reverse().find((m) => m.direction === 'INBOUND') ?? last;
+    await startComplaint(db, { conversationId, messageId: lastIn.id, source: 'chat', canReply: true });
+    if (last.providerMessageId && conversation.phoneNumber) {
+      await markWhatsAppRead(db, { phoneNumberRowId: conversation.phoneNumber.id, providerMessageId: last.providerMessageId }).catch(() => undefined);
+    }
+    await autoAssignConversation(db, { companyId, conversationId }).catch((error) => console.error('[crm] авто-распределение:', (error as Error).message));
+    console.log(`[ai] ${conversationId}: жалоба на покупку — обращение в Сенім`);
+    return;
+  }
 
   // ── Пишет не покупатель ────────────────────
   // Маркетплейс, реклама, поставщик: короткое «передам руководству», сделку

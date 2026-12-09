@@ -1,6 +1,6 @@
 import { searchChunks, searchChunksByWords, type SearchHit } from '@wa/db';
 import { contentWords, blendScore, stem } from './lexical.js';
-import { toLead, mergeLead, leadFromUnderstanding, leadMissing, leadStarted, leadNote, leadLines, addQuestion, applyShops, type Lead, type LeadField, type LeadContext } from '../lead.js';
+import { toLead, mergeLead, leadFromUnderstanding, leadFromText, leadMissing, leadStarted, leadNote, leadLines, leadAsks, recentlyAsked, isQuestion, addQuestion, applyShops, type Lead, type LeadField, type LeadContext } from '../lead.js';
 import { getAIFor, resolveAI, type AIChoice } from './factory.js';
 import { estimateTokens } from './chunk.js';
 import { buildSystemPrompt, type AIConfigLike } from './prompt.js';
@@ -33,6 +33,8 @@ export type AnswerResult = {
   photos?: Array<{ url: string; caption: string }>;
   /** Пишет не покупатель (сотрудничество, реклама, вакансия) — про товары не отвечаем. */
   partner?: { lang: 'ru' | 'kk' } | null;
+  /** Жалоба на купленное (брак, качество, возврат) — обращение в отдел лояльности (Сенім). */
+  complaint?: { lang: 'ru' | 'kk' } | null;
   /** Возврат, обмен, брак — сразу менеджеру, без ответа бота. */
   managerOnly?: boolean;
   /** Заявка на покупку после этого сообщения (с тем, что клиент сказал раньше) — сохранить в сделку. */
@@ -80,10 +82,13 @@ const SMALLTALK_EXTRA = new Set([
   'be', 'ba', 'me', 'ma', 'kop', 'kөp', 'zhaksy', 'jaksy', 'ok', 'okay', 'уалейкум', 'алейкум', 'ассалам', 'сау', 'болыңыз', 'болыныз',
 ]);
 
+/** «Ассалаумағаликум», «Ассаламуалейкум», «Саламатсызба» — как ни напиши. */
+const GREETING_WORD = /^(а?с+ал+[ая]м?[уа]?м?[ау]?[ғг]?[ау]?л[еэаи]?й?к[уөо]м|у[ағ]+[ау]?л[еэаи]?й?к[уөо]м|с[әа]л[еә]м[еәа]тс[іиы]з(б[еа]|дер)?|салам[ао]тс[ыи]з(ба)?|сәлем|салем)$/;
+
 export function isSmallTalk(text: string): boolean {
   const words = text.toLowerCase().replace(/ё/g, 'е').match(/[\p{L}]+/gu) ?? [];
   if (words.length === 0 || words.length > 8) return false;
-  const core = (w: string) => SMALLTALK_CORE.has(w) || SMALLTALK_CORE.has(w.replace(/е/g, 'ё'));
+  const core = (w: string) => SMALLTALK_CORE.has(w) || SMALLTALK_CORE.has(w.replace(/е/g, 'ё')) || GREETING_WORD.test(w);
   const extra = (w: string) => SMALLTALK_EXTRA.has(w) || SMALLTALK_EXTRA.has(w.replace(/е/g, 'ё'));
   return words.some(core) && words.every((w) => core(w) || extra(w));
 }
@@ -189,7 +194,9 @@ export async function answerQuestion(params: {
     const lang = guessLang(params.question);
     const greeted = (params.history ?? []).some((m) => m.role === 'assistant');
     // На приветствие — один вопрос заявки: «Қалыңыз қалай?» уже вопрос.
-    const note = greeting ? greetingNote(missing.slice(0, 1).map((f) => ASK[lang][f]), greeted) : SMALLTALK_NOTE;
+    const skip = recentlyAsked((params.history ?? []).filter((m) => m.role === 'assistant').slice(-2).map((m) => m.content));
+    const first = leadAsks(known, { skip, max: 1 });
+    const note = greeting ? greetingNote(first.map((f) => ASK[lang][f]), greeted) : SMALLTALK_NOTE;
     const result = await ai.generate({
       system: buildSystemPrompt(params.config, params.company),
       messages: normalizeHistory([
@@ -199,7 +206,7 @@ export async function answerQuestion(params: {
     });
     const parsed = parseAnswer(result.text);
     // Модель промолчала — на приветствие всё равно отвечаем и начинаем заявку.
-    const answer = parsed.answer || (greeting ? greetingFallback(lang, missing) : '');
+    const answer = parsed.answer || (greeting ? greetingFallback(lang, first) : '');
     return {
       answer,
       confidence: answer ? (parsed.answer ? parsed.confidence : 100) : 0,
@@ -238,6 +245,16 @@ export async function answerQuestion(params: {
       answer: '', confidence: 100, modelConfidence: 100, topScore: 0, needsHuman: false, hits: [],
       usage: { inputTokens, outputTokens, embedTokens: 0 }, ai: choice,
       understanding: u, partner: { lang: u.lang },
+    };
+  }
+
+  // Жалоба на купленное: не продаём дальше — обращение в Сенім (бот просит
+  // подробности и фото, диалог уходит менеджеру, склад ставит задачу).
+  if (u?.intent === 'complaint') {
+    return {
+      answer: '', confidence: 100, modelConfidence: 100, topScore: 0, needsHuman: false, hits: [],
+      usage: { inputTokens, outputTokens, embedTokens: 0 }, ai: choice,
+      understanding: u, complaint: { lang: u.lang },
     };
   }
 
@@ -305,7 +322,9 @@ export async function answerQuestion(params: {
     const cat = catalog ?? await loadCatalog(params.catalog).catch(() => null);
     if (cat) leadCtx = { cities: shopCities(cat), cityKey };
   }
-  const lead = applyShops(mergeLead(stored, leadFromUnderstanding(u)), leadCtx);
+  // Размер и город — и из самого текста: «37 размер», «Астана» не теряются,
+  // даже если разбор моделью их упустил. Разбор модели — поверх.
+  const lead = applyShops(mergeLead(mergeLead(stored, leadFromText(params.question)), leadFromUnderstanding(u)), leadCtx);
   const leadChanged = JSON.stringify(lead) !== JSON.stringify(stored);
   const leadDone = leadChanged && leadStarted(lead) && leadMissing(lead).length === 0 && !managerOnly;
   const order = leadDone && u ? draftOrder(u, catalog, match, params.catalog ?? null, lead) : null;
@@ -373,7 +392,15 @@ export async function answerQuestion(params: {
   if (selling && leadMissing(lead).slice(0, 2).includes('payment')) {
     leadCtx = { ...leadCtx, payments: await paymentMethods(params.companyId) };
   }
-  const leadAsk = selling ? leadNote(lead, leadCtx) : '';
+  // Не повторяем вопрос, который бот задал в последних двух сообщениях, а
+  // клиент на него не ответил. Клиент сам что-то спросил — максимум один
+  // вопрос для заказа: сначала его вопрос.
+  const asking = isQuestion(params.question);
+  const askOpts = {
+    skip: recentlyAsked(history.filter((m) => m.role === 'assistant').slice(-2).map((m) => m.content)),
+    max: asking ? 1 : 2,
+  };
+  const leadAsk = selling ? leadNote(lead, leadCtx, askOpts) : '';
   // Заявка не собрана — менеджеру клиента не отдаём: на чего не знаем,
   // честно говорим «уточнит менеджер» и продолжаем спрашивать.
   const collecting = selling && !order && leadMissing(lead).length > 0;
@@ -464,14 +491,17 @@ export async function answerQuestion(params: {
   let answer = parsed.answer;
   let leadOut = lead;
   if (collecting) {
-    // Без опоры в базе цена в ответе — выдумка.
-    const invented = noBasis && PRICE_RE.test(answer);
-    if (needsHuman || invented || !answer) {
-      const unknown = needsHuman || invented;
+    // Ответ модели оставляем — он живой и по делу. Заменяем шаблоном только
+    // пустой ответ или цену, взятую не со склада и не из уверенной базы.
+    const invented = !stock && (noBasis || confidence < params.config.confidenceThreshold) && PRICE_RE.test(answer);
+    // «Менеджер уточнит» — только на настоящий вопрос клиента, на который нет
+    // ответа. Не на «Ассалаумағалейкум» и не на «Астана», «37 размер».
+    const unknown = asking && (parsed.needsHuman || invented || !answer);
+    if (!answer || invented) {
       const lang = clientLang(params.question.split('\n').at(-1) ?? params.question, u?.lang) ?? 'ru';
-      answer = leadFallback(lang, leadMissing(lead), unknown, params.photo);
-      if (unknown) leadOut = addQuestion(lead, params.question);
+      answer = leadFallback(lang, leadAsks(lead, askOpts), unknown, params.photo);
     }
+    if (unknown) leadOut = addQuestion(lead, params.question);
     needsHuman = false;
   }
 
@@ -548,7 +578,7 @@ const ASK: Record<'ru' | 'kk', Record<OrderField, string>> = {
   kk: { name: 'атыңыз кім', want: 'не іздеп жүрсіз', size: 'қандай размер киесіз', city: 'қай қаладан боласыз', delivery: 'жеткізу ме, әлде дүкеннен аласыз ба', address: 'жеткізу мекенжайы', payment: 'қалай төлейсіз' },
 };
 
-const NO_FACTS_NOTE = '(В базе знаний и на складе нет данных по этому сообщению. Если клиент спрашивает факт — цену, наличие, сроки, условия, — не выдумывай: скажи, что это уточнит менеджер, и верни needs_human = true. Если это не вопрос, а ответ клиента на твой вопрос — просто продолжи заявку.)';
+const NO_FACTS_NOTE = '(В базе знаний и на складе нет данных по этому сообщению. Если клиент спрашивает факт — цену, наличие, сроки, условия, — не выдумывай: скажи своими словами, что уточнишь у менеджера и напишешь, и верни needs_human = true. Если это приветствие, «???» или ответ клиента на твой вопрос — просто ответь по-человечески и продолжи, needs_human = false; про менеджера тогда не пиши.)';
 
 /**
  * Фото клиента: модель видит не картинку, а её описание. Похожие со склада —
@@ -587,14 +617,14 @@ export function leadFallback(lang: 'ru' | 'kk', missing: OrderField[], unknown: 
   const list = parts.join(lang === 'kk' ? ' және ' : ' и ');
   if (lang === 'kk') {
     const head = unknown
-      ? photo ? 'Фотоны көрдім! Бұл модельді және бағасын менеджер нақтылап береді.' : 'Бұл сұрақ бойынша менеджер нақты жауап береді.'
-      : 'Жақсы!';
-    return list ? `${head} Ал әзірге айтыңызшы: ${list}?` : head;
+      ? photo ? 'Фотоны көрдім! Бұл модельді және бағасын менеджерден нақтылап, жазамын.' : 'Бұл сұрақты менеджерден нақтылап, сізге жазамын.'
+      : 'Рахмет!';
+    return list ? `${head} ${list[0]!.toUpperCase()}${list.slice(1)}?` : head;
   }
   const head = unknown
-    ? photo ? 'Фото получили! Эту модель и цену уточнит менеджер.' : 'По этому вопросу точно подскажет менеджер.'
-    : 'Хорошо!';
-  return list ? `${head} А пока подскажите, пожалуйста: ${list}?` : head;
+    ? photo ? 'Фото получили! Модель и цену уточню у менеджера и напишу.' : 'Это уточню у менеджера и напишу вам.'
+    : 'Спасибо!';
+  return list ? `${head} Подскажите, пожалуйста, ${list}?` : head;
 }
 
 /** Приветствие, если модель не ответила: здороваемся и начинаем заявку. */

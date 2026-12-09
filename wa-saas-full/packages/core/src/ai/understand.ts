@@ -7,7 +7,7 @@ import type { AIProvider, ChatMessage } from './provider.js';
  * что нужно для склада и для передачи менеджеру: модель, размер, город.
  */
 
-export type Intent = 'stock' | 'pick' | 'buy' | 'info' | 'partner' | 'other';
+export type Intent = 'stock' | 'pick' | 'buy' | 'info' | 'partner' | 'complaint' | 'other';
 
 export type Understanding = {
   /** Вопрос клиента полностью, по-русски, с учётом прошлых сообщений — по нему ищем в базе знаний. */
@@ -36,7 +36,7 @@ const PROMPT = `Ты разбираешь сообщение клиента ин
 Учитывай всю переписку: «а 42 есть?» относится к модели, о которой говорили раньше; модель, размер и город могли прозвучать в прошлых сообщениях.
 
 Верни строго один JSON-объект (json), без пояснений:
-{"query": "...", "intent": "stock|pick|buy|info|partner|other", "lang": "ru|kk", "article": "", "model": "", "size": "", "gender": "m|w|kids|", "kind": "", "season": "", "color": "", "max_price": 0, "city": "", "delivery": "", "payment": "", "name": "", "address": ""}
+{"query": "...", "intent": "stock|pick|buy|info|partner|complaint|other", "lang": "ru|kk", "article": "", "model": "", "size": "", "gender": "m|w|kids|", "kind": "", "season": "", "color": "", "max_price": 0, "city": "", "delivery": "", "payment": "", "name": "", "address": ""}
 
 query — что спрашивает клиент, одним понятным предложением на русском, с подставленным контекстом. Пример: «41 размер бар ма, қанша тұрады» → «Есть ли 41 размер этой модели и сколько она стоит?».
 intent:
@@ -44,6 +44,7 @@ intent:
 - pick — просит подобрать или показать варианты (сезон, пол, размер, бюджет);
 - buy — готов купить или оформить: «беру», «хочу заказать», «как оплатить», «алам», «аламын», «тапсырыс беремін», «оформите»;
 - info — вопрос о доставке, оплате, адресах, обмене, акциях и т.п.;
+- complaint — недоволен тем, что УЖЕ купил: брак, плохое качество, порвалось, отклеилось, промокает, холодно/не греет, натирает, сломалось, хочет вернуть или обменять купленное, жалуется на продавца или магазин. Примеры: «сапасы нашар болып шықты», «аяқтан суық өткізеді», «аяқты жауратады», «табаны түсіп қалды», «подошва отклеилась», «качество ужасное», «верните деньги». Вопрос ДО покупки («можно вернуть, если не подойдёт?») — это info;
 - partner — пишет не покупатель: предлагает сотрудничество, маркетплейс, рекламу, продвижение, поставки, услуги, ищет работу, рассылка;
 - other — всё остальное.
 lang — kk, если клиент пишет в основном по-казахски, иначе ru.
@@ -64,7 +65,7 @@ function transcript(history: ChatMessage[], question: string) {
   return `${lines.length ? `Переписка:\n${lines.join('\n')}\n\n` : ''}Новое сообщение клиента: ${question.slice(0, 1500)}`;
 }
 
-const INTENTS = new Set<Intent>(['stock', 'pick', 'buy', 'info', 'partner', 'other']);
+const INTENTS = new Set<Intent>(['stock', 'pick', 'buy', 'info', 'partner', 'complaint', 'other']);
 const s = (v: unknown, max = 120) => (typeof v === 'string' ? v.trim().slice(0, max) : typeof v === 'number' && v ? String(v) : '');
 
 export function parseUnderstanding(raw: string, fallback: string): Understanding | null {

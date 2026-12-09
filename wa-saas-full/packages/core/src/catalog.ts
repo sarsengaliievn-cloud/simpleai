@@ -288,11 +288,14 @@ export function shopCities(catalog: Catalog) {
 }
 
 /** Основы для поиска по типу: из словаря или первые буквы слов клиента. */
+/** «Аяқ киім», «обувь» — это любая обувь, а не тип: фильтр по типу не нужен. */
+const GENERIC_KIND = /^(аяқ|аяк|киім|кийим|киим|киімдер|киимдер|кийимдер|обувь|обуви|обувка|обувку|shoes|footwear|товар|товары|модель|модели|женский|женская|женские|мужской|мужские|детский|детские|зимний|зимняя|зимние|қысқы|кыскы|қыстық|кыстык)$/;
+
 export function kindStems(kind: string) {
   const k = kind.toLowerCase().replace(/ё/g, 'е');
   const known = KINDS.filter(([re]) => re.test(k)).flatMap(([, stems]) => stems);
   if (known.length) return [...new Set(known)];
-  return k.split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 4).map((w) => w.slice(0, Math.max(4, w.length - 3)));
+  return k.split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 4 && !GENERIC_KIND.test(w)).map((w) => w.slice(0, Math.max(4, w.length - 3)));
 }
 
 export function matchesKind(item: CatalogItem, stems: string[]) {
