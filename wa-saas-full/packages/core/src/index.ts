@@ -18,3 +18,4 @@ export * from './lead.js';
 export * from './ogg-opus.js';
 export * from './order-notify.js';
 export * from './shop-sales.js';
+export * from './review.js';

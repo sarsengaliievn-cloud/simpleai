@@ -1,6 +1,6 @@
 import { prisma, forCompany } from '@wa/db';
 import { getProvider, type InboundMessage, type StatusUpdate, type EchoMessage } from '@wa/whatsapp';
-import { windowExpiryFrom, ensureOpenDeal, recordAdSource, autoAssignConversation, warmCatalog, reopenConversation, type InboundMessageJob } from '@wa/core';
+import { windowExpiryFrom, ensureOpenDeal, recordAdSource, autoAssignConversation, warmCatalog, reopenConversation, reviewContext, classifyReviewReply, handleReviewReply, type InboundMessageJob } from '@wa/core';
 import { scheduleAiReply } from '../queues.js';
 
 /**
@@ -180,9 +180,14 @@ async function handleOne(inbound: InboundMessage): Promise<string | null> {
     });
   }
 
+  // Клиент отвечает на просьбу об отзыве (агент «Отзывы» склада)?
+  // «Спасибо, всё отлично» или жалоба — не новый покупатель: сделку не заводим.
+  const review = await reviewContext(db, conversation.id, inbound.timestamp);
+  const reviewOnly = !!review && (review.priorVerdict === 'bad' || (inbound.type === 'text' && classifyReviewReply(inbound.text) !== 'other'));
+
   // Сделка в CRM заводится сама: до сохранения сообщения, чтобы повтор
   // задачи (сообщение уже есть — выходим раньше) её не пропустил.
-  const deal = await ensureOpenDeal(db, { customerId: customer.id, conversationId: conversation.id, at: inbound.timestamp });
+  const deal = reviewOnly ? null : await ensureOpenDeal(db, { customerId: customer.id, conversationId: conversation.id, at: inbound.timestamp });
   // Пришёл с рекламы «Написать в WhatsApp» — видно, какое объявление приводит клиентов.
   if (deal && inbound.referral) await recordAdSource(db, deal.id, inbound.referral);
 
@@ -232,6 +237,26 @@ async function handleOne(inbound: InboundMessage): Promise<string | null> {
   // следующим сообщением клиента. Ошибка постановки не должна ронять приём:
   // сообщение уже сохранено, менеджер его увидит.
   const config = await db.aIConfiguration.findFirst();
+  if (review) {
+    try {
+      const r = await handleReviewReply(db, {
+        conversationId: conversation.id, messageId: saved.id, text: inbound.text ?? null, type: inbound.type.toUpperCase(),
+        at: inbound.timestamp, ctx: review, canReply: conversation.mode === 'AI' && !!config?.enabled,
+      });
+      if (r.handled) {
+        // Жалобу — сразу менеджеру на смене.
+        if (r.verdict === 'bad') {
+          await autoAssignConversation(db, { companyId: number.companyId, conversationId: conversation.id }).catch((error) =>
+            console.error('[crm] авто-распределение:', (error as Error).message),
+          );
+        }
+        return number.companyId;
+      }
+    } catch (error) {
+      // Не разобрали ответ — пусть отвечает обычный ассистент.
+      console.error('[review] ответ на отзыв:', (error as Error).message);
+    }
+  }
   if (conversation.mode === 'AI' && config?.enabled) {
     // Пока бот ждёт, допишет ли клиент, — подтягиваем склад, чтобы ответ не ждал его.
     if (config.catalogUrl.trim()) warmCatalog({ url: config.catalogUrl.trim() });
