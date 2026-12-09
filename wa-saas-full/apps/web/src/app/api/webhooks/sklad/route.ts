@@ -4,6 +4,7 @@ import {
   applyShopOrder, parseShopOrder, type ApplyResult,
   applyShopSale, parseShopSale, type SaleResult,
   parseReviewRequest, sendReviewRequest, reviewReport, sendErrorText, type ReviewSendResult,
+  complaintReport, parseShopMessage, sendShopMessage, type ShopMessageResult,
 } from '@wa/core';
 
 export const dynamic = 'force-dynamic';
@@ -16,7 +17,11 @@ export const dynamic = 'force-dynamic';
  *   { "orders": [ { id, number, phone, clientName, status, items:[{name,size,qty,sum}],
  *                   total, source, sellerName, city, carrier, track, trackUrl, createdAt, shippedAt } ],
  *     "sales":  [ { id, receipt, phone, clientName, status, items, total, storeName, sellerName, createdAt } ],
- *     "reviews":[ { id, phone, name, template, values:{имя,магазин,товар,ссылка}, link, store } ] }
+ *     "reviews":[ { id, phone, name, template, values:{имя,магазин,товар,ссылка}, link, store } ],
+ *     "messages":[ { id, phone, text, complaintId, values:{имя,решение} } ] }
+ *
+ * messages — Сенім: решение по обращению (обмен, возврат…) клиенту.
+ * Обращения склад забирает GET ?what=complaints&days=14.
  *
  * reviews — агент «Отзывы»: через час после покупки склад просит написать
  * клиенту шаблоном со своего номера. Ответы клиента склад забирает GET
@@ -46,6 +51,12 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   // ?what=unanswered&minutes=15 — клиенты, которым никто не ответил: склад
   // ставит по ним задачу управляющему с номерами
+  if (url.searchParams.get('what') === 'complaints') {
+    const days = Math.min(60, Math.max(1, Number(url.searchParams.get('days')) || 14));
+    const site = (process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || 'https://app.saudabot.kz').replace(/\/$/, '');
+    const complaints = (await complaintReport(db, days)).map((c) => ({ ...c, url: `${site}/conversations?id=${c.conversationId}` }));
+    return Response.json({ ok: true, days, complaints });
+  }
   if (url.searchParams.get('what') === 'reviews') {
     const days = Math.min(30, Math.max(1, Number(url.searchParams.get('days')) || 7));
     const site = (process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || 'https://app.saudabot.kz').replace(/\/$/, '');
@@ -97,11 +108,12 @@ export async function POST(request: Request) {
   } catch {
     return Response.json({ ok: false, error: 'Некорректный JSON' }, { status: 400 });
   }
-  const raw = (body as { orders?: unknown; order?: unknown; sales?: unknown; reviews?: unknown }) ?? {};
+  const raw = (body as { orders?: unknown; order?: unknown; sales?: unknown; reviews?: unknown; messages?: unknown }) ?? {};
   const list = Array.isArray(raw.orders) ? raw.orders : raw.order ? [raw.order] : [];
   const saleList = Array.isArray(raw.sales) ? raw.sales : [];
   const reviewList = Array.isArray(raw.reviews) ? raw.reviews : [];
-  if (!list.length && !saleList.length && !reviewList.length) return Response.json({ ok: false, error: 'Нет заказов' }, { status: 400 });
+  const messageList = Array.isArray(raw.messages) ? raw.messages.slice(0, 50) : [];
+  if (!list.length && !saleList.length && !reviewList.length && !messageList.length) return Response.json({ ok: false, error: 'Нет заказов' }, { status: 400 });
   if (list.length > MAX_ORDERS || saleList.length > MAX_ORDERS || reviewList.length > MAX_ORDERS) {
     return Response.json({ ok: false, error: `Не больше ${MAX_ORDERS} за раз` }, { status: 413 });
   }
@@ -144,6 +156,18 @@ export async function POST(request: Request) {
       reviews.push({ id: parsed.id, sent: false, reason: sendErrorText(e) });
     }
   }
+  // Сенім: решение по обращению — клиенту.
+  const messages: ShopMessageResult[] = [];
+  for (const item of messageList) {
+    const parsed = parseShopMessage(item);
+    if (typeof parsed === 'string') { errors.push(parsed); continue; }
+    try {
+      messages.push(await sendShopMessage(db, parsed));
+    } catch (e) {
+      console.error('[sklad] сообщение', parsed.id, e);
+      messages.push({ id: parsed.id, sent: false, reason: sendErrorText(e) });
+    }
+  }
   await prisma.company.update({ where: { id: company.id }, data: { orderHookAt: new Date() } });
   return Response.json({
     ok: errors.length === 0,
@@ -152,6 +176,7 @@ export async function POST(request: Request) {
     results,
     sales,
     reviews,
+    messages,
     errors: errors.slice(0, 20),
   });
 }

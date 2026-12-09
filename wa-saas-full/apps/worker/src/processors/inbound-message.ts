@@ -1,6 +1,6 @@
 import { prisma, forCompany } from '@wa/db';
 import { getProvider, type InboundMessage, type StatusUpdate, type EchoMessage } from '@wa/whatsapp';
-import { windowExpiryFrom, ensureOpenDeal, recordAdSource, autoAssignConversation, warmCatalog, reopenConversation, reviewContext, classifyReviewReply, handleReviewReply, type InboundMessageJob } from '@wa/core';
+import { windowExpiryFrom, ensureOpenDeal, recordAdSource, autoAssignConversation, warmCatalog, reopenConversation, reviewContext, classifyReviewReply, handleReviewReply, openComplaint, tagComplaintFollowUp, handleComplaintInbound, type InboundMessageJob } from '@wa/core';
 import { scheduleAiReply } from '../queues.js';
 
 /**
@@ -182,8 +182,10 @@ async function handleOne(inbound: InboundMessage): Promise<string | null> {
 
   // Клиент отвечает на просьбу об отзыве (агент «Отзывы» склада)?
   // «Спасибо, всё отлично» или жалоба — не новый покупатель: сделку не заводим.
-  const review = await reviewContext(db, conversation.id, inbound.timestamp);
-  const reviewOnly = !!review && (review.priorVerdict === 'bad' || (inbound.type === 'text' && classifyReviewReply(inbound.text) !== 'other'));
+  // Открытое обращение (брак/возврат) — подробности к нему, тоже не новая сделка.
+  const complaint = await openComplaint(db, conversation.id, inbound.timestamp);
+  const review = complaint ? null : await reviewContext(db, conversation.id, inbound.timestamp);
+  const reviewOnly = !!complaint || (!!review && (review.priorVerdict === 'bad' || (inbound.type === 'text' && classifyReviewReply(inbound.text) !== 'other')));
 
   // Сделка в CRM заводится сама: до сохранения сообщения, чтобы повтор
   // задачи (сообщение уже есть — выходим раньше) её не пропустил.
@@ -237,11 +239,17 @@ async function handleOne(inbound: InboundMessage): Promise<string | null> {
   // следующим сообщением клиента. Ошибка постановки не должна ронять приём:
   // сообщение уже сохранено, менеджер его увидит.
   const config = await db.aIConfiguration.findFirst();
+  const canReply = conversation.mode === 'AI' && !!config?.enabled;
+  // Подробности к открытому обращению (текст, фото) — ведёт менеджер, бот молчит.
+  if (complaint) {
+    await tagComplaintFollowUp(db, saved.id, complaint.complaintId);
+    return number.companyId;
+  }
   if (review) {
     try {
       const r = await handleReviewReply(db, {
         conversationId: conversation.id, messageId: saved.id, text: inbound.text ?? null, type: inbound.type.toUpperCase(),
-        at: inbound.timestamp, ctx: review, canReply: conversation.mode === 'AI' && !!config?.enabled,
+        at: inbound.timestamp, ctx: review, canReply,
       });
       if (r.handled) {
         // Жалобу — сразу менеджеру на смене.
@@ -256,6 +264,23 @@ async function handleOne(inbound: InboundMessage): Promise<string | null> {
       // Не разобрали ответ — пусть отвечает обычный ассистент.
       console.error('[review] ответ на отзыв:', (error as Error).message);
     }
+  }
+  // Сенім: жалоба на брак, возврат, обмен — в любом диалоге.
+  try {
+    const c = await handleComplaintInbound(db, {
+      conversationId: conversation.id, customerId: customer.id, phone: customer.waId, messageId: saved.id,
+      text: inbound.text ?? null, type: inbound.type.toUpperCase(), at: inbound.timestamp, canReply,
+    });
+    if (c.handled) {
+      if (c.started) {
+        await autoAssignConversation(db, { companyId: number.companyId, conversationId: conversation.id }).catch((error) =>
+          console.error('[crm] авто-распределение:', (error as Error).message),
+        );
+      }
+      return number.companyId;
+    }
+  } catch (error) {
+    console.error('[complaint] разбор жалобы:', (error as Error).message);
   }
   if (conversation.mode === 'AI' && config?.enabled) {
     // Пока бот ждёт, допишет ли клиент, — подтягиваем склад, чтобы ответ не ждал его.

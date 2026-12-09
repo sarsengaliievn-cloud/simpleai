@@ -18,6 +18,7 @@ import type { TenantClient } from '@wa/db';
 import { phoneKey } from './shop-orders.js';
 import { sendWhatsAppTemplate, sendWhatsAppText } from './whatsapp-send.js';
 import { renderTemplate, NAME_VARIABLE } from './templates.js';
+import { startComplaint } from './complaint.js';
 
 const DAY = 86_400_000;
 /** Сколько после просьбы ответ клиента считается ответом на неё. */
@@ -266,14 +267,8 @@ export async function handleReviewReply(
   }
 
   if (verdict === 'bad') {
-    // Жалобу ведёт человек: бот в этом диалоге больше не отвечает.
-    await db.conversation.updateMany({ where: { id: conversation.id }, data: { mode: 'HUMAN' } });
-    await db.message.create({
-      data: {
-        conversationId: conversation.id, direction: 'OUTBOUND', authorType: 'SYSTEM', status: 'SENT', sentAt: now,
-        text: 'Жалоба после покупки (ответ на просьбу об отзыве). Склад передал её в отдел лояльности — ассистент в этом диалоге больше не отвечает.',
-      } as never,
-    });
+    // Жалоба — это обращение в Сенім: диалог менеджеру, склад ставит задачу.
+    await startComplaint(db, { conversationId: conversation.id, messageId: input.messageId, source: 'review', reviewId: ctx.reviewId, canReply: false });
   }
   await db.conversation.updateMany({ where: { id: conversation.id }, data: { lastMessageAt: now } });
   return { verdict, handled: true };
