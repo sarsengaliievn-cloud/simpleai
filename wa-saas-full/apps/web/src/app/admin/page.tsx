@@ -19,7 +19,7 @@ export default async function AdminPage() {
     prisma.company.findMany({
       orderBy: { createdAt: 'desc' },
       include: {
-        memberships: { where: { role: 'OWNER' }, include: { user: { select: { email: true } } }, take: 1 },
+        memberships: { where: { role: 'OWNER' }, orderBy: { createdAt: 'asc' }, include: { user: { select: { email: true } } }, take: 1 },
         whatsappNumbers: { select: { displayPhoneNumber: true } },
       },
     }),

@@ -8,14 +8,18 @@ import { hashPassword } from '@/lib/auth';
 export type MemberState = { ok?: string; error?: string; values?: Record<string, string> } | null;
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-const ROLES = ['MANAGER', 'ADMIN'] as const;
+const ROLES = ['MANAGER', 'ADMIN', 'OWNER'] as const;
+type TeamRole = (typeof ROLES)[number];
+const isRole = (r: string): r is TeamRole => (ROLES as readonly string[]).includes(r);
+/** Владельца назначает и трогает только владелец: администратор не может поднять себе права. */
+const OWNER_ONLY = 'Это может сделать только владелец';
 
 /**
  * Добавить сотрудника: владелец сам задаёт почту и пароль и передаёт их
  * менеджеру. Писем и приглашений нет — так проще и надёжнее на старте.
  */
 export async function addMember(_prev: MemberState, formData: FormData): Promise<MemberState> {
-  const { db, user, company } = await requireCompany('team:manage');
+  const { db, user, company, role: myRole } = await requireCompany('team:manage');
 
   const values = {
     firstName: String(formData.get('firstName') ?? '').trim().slice(0, 80),
@@ -29,7 +33,8 @@ export async function addMember(_prev: MemberState, formData: FormData): Promise
   if (!values.firstName || !values.email) return fail('Укажите имя и почту');
   if (!EMAIL_RE.test(values.email)) return fail('Проверьте адрес почты');
   if (password.length < 8) return fail('Пароль — не короче 8 символов');
-  if (!ROLES.includes(values.role as (typeof ROLES)[number])) return fail('Неизвестная роль');
+  if (!isRole(values.role)) return fail('Неизвестная роль');
+  if (values.role === 'OWNER' && myRole !== 'OWNER') return fail(OWNER_ONLY);
 
   const exists = await prisma.user.findUnique({ where: { email: values.email }, select: { id: true } });
   if (exists) return fail('Эта почта уже используется в SaudaBot. Укажите другую.');
@@ -45,7 +50,7 @@ export async function addMember(_prev: MemberState, formData: FormData): Promise
         },
       });
       await tx.membership.create({
-        data: { userId: created.id, companyId: company.id, role: values.role as 'MANAGER' | 'ADMIN' },
+        data: { userId: created.id, companyId: company.id, role: values.role as TeamRole },
       });
     });
   } catch (error) {
@@ -63,9 +68,10 @@ export async function addMember(_prev: MemberState, formData: FormData): Promise
 
 /** Убрать из команды: вход закрывается сразу, клиенты остаются за ним, пока их не передадут. */
 export async function removeMember(membershipId: string) {
-  const { db, user } = await requireCompany('team:manage');
+  const { db, user, role: myRole } = await requireCompany('team:manage');
   const member = await db.membership.findFirst({ where: { id: membershipId } });
-  if (!member || member.role === 'OWNER' || member.userId === user.id) return;
+  if (!member || member.userId === user.id) return;
+  if (member.role === 'OWNER' && myRole !== 'OWNER') return;
 
   await db.membership.deleteMany({ where: { id: member.id } });
   await prisma.session.deleteMany({ where: { userId: member.userId } });
@@ -77,13 +83,14 @@ export async function removeMember(membershipId: string) {
 
 /** Новый пароль сотруднику — если забыл. Все его входы закрываются. */
 export async function resetMemberPassword(_prev: MemberState, formData: FormData): Promise<MemberState> {
-  const { db, user } = await requireCompany('team:manage');
+  const { db, user, role: myRole } = await requireCompany('team:manage');
   const membershipId = String(formData.get('membershipId') ?? '');
   const password = String(formData.get('password') ?? '');
   if (password.length < 8) return { error: 'Пароль — не короче 8 символов' };
 
   const member = await db.membership.findFirst({ where: { id: membershipId }, include: { user: true } });
-  if (!member || member.role === 'OWNER') return { error: 'Сотрудник не найден' };
+  if (!member || member.userId === user.id) return { error: 'Сотрудник не найден' };
+  if (member.role === 'OWNER' && myRole !== 'OWNER') return { error: OWNER_ONLY };
 
   await prisma.user.update({ where: { id: member.userId }, data: { passwordHash: await hashPassword(password) } });
   await prisma.session.deleteMany({ where: { userId: member.userId } });
@@ -94,23 +101,23 @@ export async function resetMemberPassword(_prev: MemberState, formData: FormData
 }
 
 /**
- * Сменить роль сотруднику: менеджер ↔ администратор. Владельца и себя
- * не меняем. Права читаются при каждом запросе — новая роль работает сразу,
- * перезаходить не нужно.
+ * Сменить роль сотруднику: менеджер, администратор или владелец. Свою роль
+ * не меняем — так в компании всегда остаётся хотя бы один владелец.
+ * Права читаются при каждом запросе — новая роль работает сразу.
  */
 export async function changeMemberRole(_prev: MemberState, formData: FormData): Promise<MemberState> {
-  const { db, user } = await requireCompany('team:manage');
+  const { db, user, role: myRole } = await requireCompany('team:manage');
   const membershipId = String(formData.get('membershipId') ?? '');
   const role = String(formData.get('role') ?? '');
-  if (!ROLES.includes(role as (typeof ROLES)[number])) return { error: 'Неизвестная роль' };
+  if (!isRole(role)) return { error: 'Неизвестная роль' };
 
   const member = await db.membership.findFirst({ where: { id: membershipId }, include: { user: true } });
   if (!member) return { error: 'Сотрудник не найден' };
-  if (member.role === 'OWNER') return { error: 'Роль владельца не меняется' };
   if (member.userId === user.id) return { error: 'Свою роль менять нельзя' };
+  if ((member.role === 'OWNER' || role === 'OWNER') && myRole !== 'OWNER') return { error: OWNER_ONLY };
   if (member.role === role) return { ok: 'Без изменений' };
 
-  await db.membership.updateMany({ where: { id: member.id }, data: { role: role as (typeof ROLES)[number] } });
+  await db.membership.updateMany({ where: { id: member.id }, data: { role } });
   await db.auditLog.create({
     data: {
       actorUserId: user.id, action: 'team.member.role', entityType: 'User', entityId: member.userId,
@@ -118,5 +125,6 @@ export async function changeMemberRole(_prev: MemberState, formData: FormData): 
     } as never,
   });
   revalidatePath('/team');
-  return { ok: role === 'ADMIN' ? `${member.user.firstName} теперь администратор` : `${member.user.firstName} теперь менеджер` };
+  const label = role === 'OWNER' ? 'владелец' : role === 'ADMIN' ? 'администратор' : 'менеджер';
+  return { ok: `${member.user.firstName} теперь ${label}` };
 }

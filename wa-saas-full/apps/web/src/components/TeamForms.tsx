@@ -10,7 +10,7 @@ function Notice({ state }: { state: MemberState }) {
     : state.ok ? <div className="notice notice-ok">{state.ok}</div> : null;
 }
 
-export function AddMemberForm() {
+export function AddMemberForm({ canOwner = false }: { canOwner?: boolean }) {
   const [state, action, pending] = useActionState(addMember, null as MemberState);
   const v = state?.values ?? {};
   // После успешного добавления форма очищается — новый ключ пересоздаёт поля.
@@ -29,7 +29,8 @@ export function AddMemberForm() {
         <span className="label">Роль</span>
         <select className="select" name="role" defaultValue={v.role ?? 'MANAGER'}>
           <option value="MANAGER">Менеджер — только свои клиенты</option>
-          <option value="ADMIN">Администратор — всё</option>
+          <option value="ADMIN">Администратор — всё, кроме оплаты</option>
+          {canOwner && <option value="OWNER">Владелец — всё, включая оплату</option>}
         </select>
       </label>
       <button className="btn btn-primary" type="submit" disabled={pending}>{pending ? 'Добавляю…' : 'Добавить в команду'}</button>
@@ -63,12 +64,14 @@ export function ResetPasswordForm({ membershipId, name }: { membershipId: string
 const ROLE_OPTIONS: Array<[string, string]> = [
   ['MANAGER', 'Менеджер'],
   ['ADMIN', 'Администратор'],
+  ['OWNER', 'Владелец'],
 ];
 
 /** Роль сотрудника прямо в таблице: выбрали — сразу сохранилось. */
-export function RoleSelect({ membershipId, role }: { membershipId: string; role: string }) {
+export function RoleSelect({ membershipId, role, name, canOwner = false }: { membershipId: string; role: string; name: string; canOwner?: boolean }) {
   const [state, action, pending] = useActionState(changeMemberRole, null as MemberState);
-  const known = ROLE_OPTIONS.some(([v]) => v === role);
+  const options = ROLE_OPTIONS.filter(([v]) => canOwner || v !== 'OWNER');
+  const known = options.some(([v]) => v === role);
   return (
     <form action={action}>
       <input type="hidden" name="membershipId" value={membershipId} />
@@ -79,10 +82,18 @@ export function RoleSelect({ membershipId, role }: { membershipId: string; role:
         disabled={pending}
         style={{ height: 32, width: 170, fontWeight: 600 }}
         aria-label="Роль сотрудника"
-        onChange={(e) => e.currentTarget.form?.requestSubmit()}
+        onChange={(e) => {
+          const el = e.currentTarget;
+          // Владелец — полный доступ, включая оплату: переспрашиваем.
+          if (el.value === 'OWNER' && !window.confirm(`Сделать ${name} владельцем? Он получит полный доступ, включая оплату, команду и роли — так же, как у вас.`)) {
+            el.value = role;
+            return;
+          }
+          el.form?.requestSubmit();
+        }}
       >
         {!known && <option value={role} disabled>{role === 'OPERATOR' ? 'Оператор' : role === 'ANALYST' ? 'Аналитик' : role}</option>}
-        {ROLE_OPTIONS.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+        {options.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
       </select>
       {pending && <div className="tiny muted" style={{ marginTop: 4 }}>Сохраняю…</div>}
       {!pending && state?.error && <div className="tiny" style={{ color: 'var(--red)', marginTop: 4 }}>{state.error}</div>}

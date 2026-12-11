@@ -13,7 +13,7 @@ const ROLE_LABEL: Record<string, string> = {
   OWNER: 'Владелец', ADMIN: 'Администратор', MANAGER: 'Менеджер', OPERATOR: 'Оператор', ANALYST: 'Аналитик',
 };
 const ROLE_HINT: Record<string, string> = {
-  OWNER: 'Всё, включая команду и настройки',
+  OWNER: 'Всё, включая оплату, команду и настройки',
   ADMIN: 'Всё, кроме оплаты',
   MANAGER: 'Только переданные ему клиенты и своя аналитика',
 };
@@ -21,6 +21,8 @@ const ROLE_HINT: Record<string, string> = {
 export default async function TeamPage() {
   const ctx = await requireCompany('team:manage');
   const { db, user } = ctx;
+  // Владельцев назначает и трогает только владелец.
+  const canOwner = ctx.role === 'OWNER';
 
   const members = await db.membership.findMany({ include: { user: true }, orderBy: { createdAt: 'asc' } });
   // Открытые сделки у каждого — чтобы перед удалением было видно, кого передать.
@@ -78,8 +80,8 @@ export default async function TeamPage() {
                       </div>
                     </td>
                     <td style={{ minWidth: 220 }}>
-                      {m.role !== 'OWNER' && !self
-                        ? <RoleSelect key={m.role} membershipId={m.id} role={m.role} />
+                      {!self && (m.role !== 'OWNER' || canOwner)
+                        ? <RoleSelect key={m.role} membershipId={m.id} role={m.role} name={m.user.firstName} canOwner={canOwner} />
                         : <div className="small" style={{ fontWeight: 600 }}>{ROLE_LABEL[m.role]}</div>}
                       <div className="tiny muted" style={{ marginTop: 4 }}>{ROLE_HINT[m.role] ?? ''}</div>
                     </td>
@@ -92,7 +94,7 @@ export default async function TeamPage() {
                     </td>
                     <td className="small muted nowrap">{seenBy.get(m.userId) ? agoText(seenBy.get(m.userId)!) : 'ещё не входил'}</td>
                     <td className="nowrap" style={{ textAlign: 'right' }}>
-                      {m.role !== 'OWNER' && !self && (
+                      {!self && (m.role !== 'OWNER' || canOwner) && (
                         <div className="row" style={{ justifyContent: 'flex-end' }}>
                           <ResetPasswordForm membershipId={m.id} name={m.user.firstName} />
                           <form action={removeMember.bind(null, m.id)}>
@@ -109,11 +111,11 @@ export default async function TeamPage() {
         </section>
 
         <section className="card card-p">
-          <h2 className="card-t">Добавить менеджера</h2>
+          <h2 className="card-t">Добавить сотрудника</h2>
           <p className="small muted" style={{ marginBottom: 16, maxWidth: '60ch' }}>
             Задайте почту и пароль и передайте их сотруднику. Он входит на той же странице входа, что и вы.
           </p>
-          <AddMemberForm />
+          <AddMemberForm canOwner={canOwner} />
         </section>
       </div>
     </Shell>
