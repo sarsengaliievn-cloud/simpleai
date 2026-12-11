@@ -92,3 +92,31 @@ export async function resetMemberPassword(_prev: MemberState, formData: FormData
   });
   return { ok: `Пароль для ${member.user.firstName} изменён` };
 }
+
+/**
+ * Сменить роль сотруднику: менеджер ↔ администратор. Владельца и себя
+ * не меняем. Права читаются при каждом запросе — новая роль работает сразу,
+ * перезаходить не нужно.
+ */
+export async function changeMemberRole(_prev: MemberState, formData: FormData): Promise<MemberState> {
+  const { db, user } = await requireCompany('team:manage');
+  const membershipId = String(formData.get('membershipId') ?? '');
+  const role = String(formData.get('role') ?? '');
+  if (!ROLES.includes(role as (typeof ROLES)[number])) return { error: 'Неизвестная роль' };
+
+  const member = await db.membership.findFirst({ where: { id: membershipId }, include: { user: true } });
+  if (!member) return { error: 'Сотрудник не найден' };
+  if (member.role === 'OWNER') return { error: 'Роль владельца не меняется' };
+  if (member.userId === user.id) return { error: 'Свою роль менять нельзя' };
+  if (member.role === role) return { ok: 'Без изменений' };
+
+  await db.membership.updateMany({ where: { id: member.id }, data: { role: role as (typeof ROLES)[number] } });
+  await db.auditLog.create({
+    data: {
+      actorUserId: user.id, action: 'team.member.role', entityType: 'User', entityId: member.userId,
+      metadata: { from: member.role, to: role },
+    } as never,
+  });
+  revalidatePath('/team');
+  return { ok: role === 'ADMIN' ? `${member.user.firstName} теперь администратор` : `${member.user.firstName} теперь менеджер` };
+}

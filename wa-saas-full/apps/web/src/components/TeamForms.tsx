@@ -1,7 +1,7 @@
 'use client';
 
 import { useActionState, useState } from 'react';
-import { addMember, resetMemberPassword, type MemberState } from '@/app/team/actions';
+import { addMember, changeMemberRole, resetMemberPassword, type MemberState } from '@/app/team/actions';
 
 function Notice({ state }: { state: MemberState }) {
   if (!state) return null;
@@ -56,6 +56,37 @@ export function ResetPasswordForm({ membershipId, name }: { membershipId: string
           {state?.error && <span className="tiny" style={{ color: 'var(--red)' }}>{state.error}</span>}
         </>
       )}
+    </form>
+  );
+}
+
+const ROLE_OPTIONS: Array<[string, string]> = [
+  ['MANAGER', 'Менеджер'],
+  ['ADMIN', 'Администратор'],
+];
+
+/** Роль сотрудника прямо в таблице: выбрали — сразу сохранилось. */
+export function RoleSelect({ membershipId, role }: { membershipId: string; role: string }) {
+  const [state, action, pending] = useActionState(changeMemberRole, null as MemberState);
+  const known = ROLE_OPTIONS.some(([v]) => v === role);
+  return (
+    <form action={action}>
+      <input type="hidden" name="membershipId" value={membershipId} />
+      <select
+        className="select"
+        name="role"
+        defaultValue={role}
+        disabled={pending}
+        style={{ height: 32, width: 170, fontWeight: 600 }}
+        aria-label="Роль сотрудника"
+        onChange={(e) => e.currentTarget.form?.requestSubmit()}
+      >
+        {!known && <option value={role} disabled>{role === 'OPERATOR' ? 'Оператор' : role === 'ANALYST' ? 'Аналитик' : role}</option>}
+        {ROLE_OPTIONS.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+      </select>
+      {pending && <div className="tiny muted" style={{ marginTop: 4 }}>Сохраняю…</div>}
+      {!pending && state?.error && <div className="tiny" style={{ color: 'var(--red)', marginTop: 4 }}>{state.error}</div>}
+      {!pending && state?.ok && <div className="tiny" style={{ color: 'var(--pine-600)', fontWeight: 600, marginTop: 4 }}>{state.ok}</div>}
     </form>
   );
 }

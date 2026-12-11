@@ -1,7 +1,7 @@
 import { prisma } from '@wa/db';
 import { requireCompany } from '@/lib/session';
 import { Shell } from '@/components/Shell';
-import { AddMemberForm, ResetPasswordForm } from '@/components/TeamForms';
+import { AddMemberForm, ResetPasswordForm, RoleSelect } from '@/components/TeamForms';
 import { initials, avatarColor, agoText } from '@/lib/format';
 import { removeMember } from './actions';
 import { onShiftNow, SHIFT_MAX_MS } from '@wa/core';
@@ -45,7 +45,7 @@ export default async function TeamPage() {
   const onShiftCount = members.filter((m) => onShiftNow(m, now)).length;
 
   return (
-    <Shell ctx={ctx} title="Команда" hint="Менеджеры со своим входом. Менеджер видит только клиентов, которых вы ему передали.">
+    <Shell ctx={ctx} title="Команда" hint="Менеджеры со своим входом. Менеджер видит только клиентов, которых вы ему передали. Роль можно сменить прямо в таблице.">
       <div className="page" style={{ maxWidth: 1100 }}>
         <section className="card card-p" style={{ marginBottom: 18 }}>
           <h2 className="card-t">Распределение клиентов</h2>
@@ -78,8 +78,10 @@ export default async function TeamPage() {
                       </div>
                     </td>
                     <td style={{ minWidth: 220 }}>
-                      <div className="small" style={{ fontWeight: 600 }}>{ROLE_LABEL[m.role]}</div>
-                      <div className="tiny muted">{ROLE_HINT[m.role] ?? ''}</div>
+                      {m.role !== 'OWNER' && !self
+                        ? <RoleSelect key={m.role} membershipId={m.id} role={m.role} />
+                        : <div className="small" style={{ fontWeight: 600 }}>{ROLE_LABEL[m.role]}</div>}
+                      <div className="tiny muted" style={{ marginTop: 4 }}>{ROLE_HINT[m.role] ?? ''}</div>
                     </td>
                     <td className="num">{openBy.get(m.userId) ?? 0}</td>
                     <td className="small nowrap">
